@@ -4,6 +4,7 @@ use sqlx::SqlitePool;
 use tokio::sync::Notify;
 
 use crate::config::Config;
+use crate::integrations::ntfy::NtfyClient;
 use crate::integrations::prowlarr::ProwlarrClient;
 use crate::integrations::qbittorrent::QbittorrentClient;
 use crate::integrations::tmdb::TmdbClient;
@@ -17,6 +18,7 @@ pub struct AppState {
     pub prowlarr: ProwlarrClient,
     pub qbittorrent: QbittorrentClient,
     pub oidc: OidcClient,
+    pub ntfy: NtfyClient,
     pub worker_notify: Arc<Notify>,
 }
 
@@ -26,6 +28,7 @@ impl AppState {
         let prowlarr = ProwlarrClient::new(config.indexers.prowlarr.clone())?;
         let qbittorrent = QbittorrentClient::new(config.downloads.qbittorrent.clone())?;
         let oidc = OidcClient::new(config.auth.oidc.clone())?;
+        let ntfy = NtfyClient::new(config.notifications.ntfy.clone())?;
 
         Ok(Self {
             config: Arc::new(config),
@@ -34,6 +37,7 @@ impl AppState {
             prowlarr,
             qbittorrent,
             oidc,
+            ntfy,
             worker_notify: Arc::new(Notify::new()),
         })
     }

@@ -11,7 +11,7 @@ use crate::components::{alert_box, app_shell, status_badge};
 use crate::db::downloads;
 use crate::i18n::t;
 use crate::services::auth::{require_admin, require_user};
-use crate::services::importer;
+use crate::services::{importer, notifications};
 use crate::services::scorer::format_bytes;
 use crate::services::worker;
 use crate::state::AppState;
@@ -218,13 +218,18 @@ pub async fn retry_import(cx: &Cx, Form(form): Form<DownloadIdForm>) -> Result<S
 
     match importer::import_download(&state.db, &state.config.media, &dl).await {
         Ok(summary) => {
+            notifications::notify_media_available(state, &dl, &summary).await;
             let msg = t!(activity_msg_imported, count: summary.files_imported).resolve(cx).into_owned();
             Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
         }
-        Err(err) => Ok(see_other(format!(
-            "{base}?err={}",
-            urlencoding::encode(&err.to_string())
-        ))),
+        Err(err) => {
+            let reason = err.to_string();
+            notifications::notify_download_failed(state, &dl, &reason).await;
+            Ok(see_other(format!(
+                "{base}?err={}",
+                urlencoding::encode(&reason)
+            )))
+        }
     }
 }
 

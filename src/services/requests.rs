@@ -9,6 +9,7 @@ use crate::db::requests::{self, EpisodeRef, MediaRequest};
 use crate::db::users::User;
 use crate::integrations::prowlarr::TorrentPayload;
 use crate::services::languages::LanguagePreference;
+use crate::services::notifications;
 use crate::services::scorer::{
     ReleaseScoringContext, ReleaseTarget, ScoredRelease, pick_best_release,
     score_releases_with_context,
@@ -76,6 +77,17 @@ pub async fn request_movie(
         note.as_deref().filter(|s| !s.trim().is_empty()),
     )
     .await?;
+
+    if movie.status != "available" {
+        notifications::notify_movie_requested(
+            state,
+            &movie,
+            user,
+            auto_approve,
+            req.note.as_deref(),
+        )
+        .await;
+    }
 
     if auto_approve && movie.status != "available" {
         requests::update_status(&state.db, req.id, "approved", Some(user.id), None).await?;
@@ -248,6 +260,17 @@ pub async fn request_tv_selection(
     )
     .await?;
 
+    notifications::notify_tv_requested(
+        state,
+        &show,
+        user,
+        &season_numbers,
+        &episodes,
+        auto_approve,
+        req.note.as_deref(),
+    )
+    .await;
+
     if auto_approve {
         requests::update_status(&state.db, req.id, "approved", Some(user.id), None).await?;
         if let Err(err) =
@@ -271,8 +294,12 @@ pub async fn approve_request(
     let Some(req) = requests::find_by_id(&state.db, request_id).await? else {
         bail!("Request not found");
     };
+    let was_pending = req.status == "pending";
 
     requests::update_status(&state.db, request_id, "approved", Some(admin.id), None).await?;
+    if was_pending {
+        notifications::notify_request_approved(state, &req, admin).await;
+    }
 
     if !auto_search {
         return Ok(None);
@@ -357,10 +384,11 @@ pub async fn decline_request(
 ) -> anyhow::Result<()> {
     let existing = requests::find_by_id(&state.db, request_id).await?;
     requests::update_status(&state.db, request_id, "declined", Some(admin.id), note).await?;
-    if let Some(req) = existing
-        && let Some(tv_show_id) = req.tv_show_id
-    {
-        reconcile_tv_monitoring(&state.db, tv_show_id).await?;
+    if let Some(ref req) = existing {
+        if let Some(tv_show_id) = req.tv_show_id {
+            reconcile_tv_monitoring(&state.db, tv_show_id).await?;
+        }
+        notifications::notify_request_declined(state, req, admin, note).await;
     }
     Ok(())
 }
@@ -729,8 +757,9 @@ pub async fn grab_release(
     {
         Ok(p) => p,
         Err(err) => {
-            let _ =
-                downloads::update_status(&state.db, dl.id, "failed", Some(&err.to_string())).await;
+            let reason = err.to_string();
+            let _ = downloads::update_status(&state.db, dl.id, "failed", Some(&reason)).await;
+            notifications::notify_download_failed(state, &dl, &reason).await;
             return Err(err);
         }
     };
@@ -751,7 +780,9 @@ pub async fn grab_release(
     };
 
     if let Err(err) = add_result {
-        let _ = downloads::update_status(&state.db, dl.id, "failed", Some(&err.to_string())).await;
+        let reason = err.to_string();
+        let _ = downloads::update_status(&state.db, dl.id, "failed", Some(&reason)).await;
+        notifications::notify_download_failed(state, &dl, &reason).await;
         return Err(err);
     }
 
@@ -773,6 +804,7 @@ pub async fn grab_release(
     }
 
     info!(download_id = dl.id, tag = %dl.tag, title = %dl.title, "Sent torrent to qBittorrent");
+    notifications::notify_download_grabbed(state, &dl).await;
     state.wake_worker();
     Ok(dl)
 }

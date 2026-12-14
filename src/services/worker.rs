@@ -4,7 +4,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, error, info, warn};
 
 use crate::db::{downloads, media, requests};
-use crate::services::importer;
+use crate::services::{importer, notifications};
 use crate::state::AppState;
 
 const MISSING_TORRENT_GRACE_SECONDS: i64 = 60;
@@ -79,15 +79,17 @@ pub async fn sync_downloads_once_with_grace(
                         title = %dl.title,
                         "Tracked download missing from qBittorrent; marking failed"
                     );
+                    let missing_reason = "Torrent not found in qBittorrent (it may have failed to add or been removed from the client)";
                     downloads::update_status(
                         &state.db,
                         dl.id,
                         "failed",
-                        Some("Torrent not found in qBittorrent (it may have failed to add or been removed from the client)"),
+                        Some(missing_reason),
                     )
                     .await?;
 
                     reconcile_failed_download_media(&state.db, &dl).await?;
+                    notifications::notify_download_failed(state, &dl, missing_reason).await;
                 }
             }
             continue;
@@ -129,9 +131,11 @@ pub async fn sync_downloads_once_with_grace(
                         files = summary.files_imported,
                         "Auto-import completed"
                     );
+                    notifications::notify_media_available(state, &updated, &summary).await;
                 }
                 Err(err) => {
                     error!(download_id = dl.id, error = %err, "Auto-import failed");
+                    notifications::notify_download_failed(state, &updated, &err.to_string()).await;
                 }
             }
         }

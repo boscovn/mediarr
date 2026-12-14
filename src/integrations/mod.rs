@@ -1,3 +1,4 @@
+pub mod ntfy;
 pub mod prowlarr;
 pub mod qbittorrent;
 pub mod tmdb;

@@ -1,17 +1,25 @@
 use topcoat::Result;
 use topcoat::context::{Cx, context};
 use topcoat::metadata::Metadata;
-use topcoat::router::page;
+use topcoat::router::error::{SeeOther, see_other};
+use topcoat::router::{href, page, query_params, route};
 use topcoat::view::{View, class, view};
 
-use crate::components::app_shell;
+use crate::components::{alert_box, app_shell};
 use crate::db;
 use crate::i18n::{active_locale_code, strip_isolates, t};
 use crate::integrations::HealthStatus;
 use crate::services::auth::require_admin;
 use crate::services::languages::{LanguagePreference, format_preference_summary};
+use crate::services::notifications;
 use crate::services::oidc::OidcClient;
 use crate::state::AppState;
+
+#[query_params]
+struct StatusQuery {
+    msg: Option<String>,
+    err: Option<String>,
+}
 
 #[page(with(Metadata::new().title(t!(title_admin_status))))]
 pub async fn page(cx: &Cx) -> Result<impl View> {
@@ -19,11 +27,16 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let state: &AppState = context(cx);
     let ui_locale = active_locale_code(cx);
 
-    let (tmdb_health, prowlarr_health, qbit_health, oidc_health, db_stats) = tokio::join!(
+    let q = query_params::<StatusQuery>(cx).ok();
+    let msg = q.and_then(|q| q.msg.clone());
+    let err_msg = q.and_then(|q| q.err.clone());
+
+    let (tmdb_health, prowlarr_health, qbit_health, oidc_health, ntfy_health, db_stats) = tokio::join!(
         state.tmdb.health_check(),
         state.prowlarr.health_check(),
         state.qbittorrent.health_check(),
         state.oidc.health_check(),
+        state.ntfy.health_check(),
         db::stats(&state.db),
     );
     let stats = db_stats.unwrap_or_default();
@@ -39,12 +52,24 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let redirect_uri = OidcClient::redirect_uri(&cfg.server.base_url);
     let default_lang_pref = LanguagePreference::from_config(&cfg.media.languages);
     let default_lang_summary = format_preference_summary(&default_lang_pref, None, &ui_locale);
+    let ntfy_summary = if state.ntfy.is_enabled() {
+        format!(
+            "{}/{} (auth: {}, priority: {})",
+            cfg.notifications.ntfy.url.trim().trim_end_matches('/'),
+            cfg.notifications.ntfy.topic.trim(),
+            state.ntfy.auth_mode(),
+            cfg.notifications.ntfy.priority
+        )
+    } else {
+        t!(admin_status_ntfy_disabled).resolve(cx).into_owned()
+    };
 
-    let checks: [(String, HealthStatus); 4] = [
+    let checks: [(String, HealthStatus); 5] = [
         (t!(admin_status_tmdb).resolve(cx).into_owned(), tmdb_health),
         (t!(admin_status_prowlarr).resolve(cx).into_owned(), prowlarr_health),
         (t!(admin_status_qbit).resolve(cx).into_owned(), qbit_health),
         (t!(admin_status_oidc).resolve(cx).into_owned(), oidc_health),
+        (t!(admin_status_ntfy).resolve(cx).into_owned(), ntfy_health),
     ];
 
     Ok(view! {
@@ -52,14 +77,34 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             user: &admin,
             active: "admin-status",
             <div class="space-y-6">
-                <div>
-                    <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">(t!(nav_system))</h1>
-                    <p class="mt-1 text-sm text-zinc-400">
-                        (t!(admin_status_subtitle))
-                    </p>
+                <div class="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                        <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">(t!(nav_system))</h1>
+                        <p class="mt-1 text-sm text-zinc-400">
+                            (t!(admin_status_subtitle))
+                        </p>
+                    </div>
+
+                    if state.ntfy.is_enabled() {
+                        <form method="POST" action=(href!(test_ntfy))>
+                            <button
+                                type="submit"
+                                class="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
+                            >
+                                (t!(admin_status_ntfy_test))
+                            </button>
+                        </form>
+                    }
                 </div>
 
-                <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                if let Some(m) = msg {
+                    alert_box(kind: "success", message: &m)
+                }
+                if let Some(e) = err_msg {
+                    alert_box(kind: "error", message: &e)
+                }
+
+                <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                     for (name, health) in checks {
                         <div class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4">
                             <div class="flex items-center justify-between gap-2">
@@ -150,6 +195,10 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             <dd class="mt-0.5 font-mono text-xs text-zinc-200">(&cfg.downloads.qbittorrent.url)</dd>
                         </div>
                         <div>
+                            <dt class="text-xs text-zinc-500">(t!(admin_status_ntfy_config))</dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(&ntfy_summary)</dd>
+                        </div>
+                        <div>
                             <dt class="text-xs text-zinc-500">(t!(admin_status_scoring_rules))</dt>
                             <dd class="mt-0.5 font-mono text-xs text-zinc-200">(t!(admin_status_rules_count, count: cfg.indexers.scoring_rules.len()))</dd>
                         </div>
@@ -158,4 +207,22 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             </div>
         )
     })
+}
+
+#[route(POST "./ntfy-test")]
+pub async fn test_ntfy(cx: &Cx) -> Result<SeeOther> {
+    let admin = require_admin(cx).await?;
+    let state: &AppState = context(cx);
+    let base = href!(page).resolve(cx);
+
+    match notifications::send_test(state, &admin.username).await {
+        Ok(()) => {
+            let msg = t!(admin_status_ntfy_test_sent).resolve(cx).into_owned();
+            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+        }
+        Err(err) => Ok(see_other(format!(
+            "{base}?err={}",
+            urlencoding::encode(&err.to_string())
+        ))),
+    }
 }

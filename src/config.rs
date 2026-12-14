@@ -41,6 +41,8 @@ pub struct Config {
     pub indexers: IndexersConfig,
     #[serde(default)]
     pub downloads: DownloadsConfig,
+    #[serde(default)]
+    pub notifications: NotificationsConfig,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -333,6 +335,82 @@ impl Default for QbittorrentConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct NotificationsConfig {
+    #[serde(default)]
+    pub ntfy: NtfyConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct NtfyConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_ntfy_url")]
+    pub url: String,
+    #[serde(default)]
+    pub topic: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "default_ntfy_priority")]
+    pub priority: u8,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default = "default_ntfy_timeout_seconds")]
+    pub timeout_seconds: u64,
+    #[serde(default)]
+    pub events: NtfyEventsConfig,
+}
+
+impl Default for NtfyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: default_ntfy_url(),
+            topic: String::new(),
+            token: String::new(),
+            username: String::new(),
+            password: String::new(),
+            priority: default_ntfy_priority(),
+            tags: Vec::new(),
+            timeout_seconds: default_ntfy_timeout_seconds(),
+            events: NtfyEventsConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct NtfyEventsConfig {
+    #[serde(default = "default_true")]
+    pub request_created: bool,
+    #[serde(default = "default_true")]
+    pub request_approved: bool,
+    #[serde(default = "default_true")]
+    pub request_declined: bool,
+    #[serde(default = "default_true")]
+    pub download_grabbed: bool,
+    #[serde(default = "default_true")]
+    pub media_available: bool,
+    #[serde(default = "default_true")]
+    pub download_failed: bool,
+}
+
+impl Default for NtfyEventsConfig {
+    fn default() -> Self {
+        Self {
+            request_created: true,
+            request_approved: true,
+            request_declined: true,
+            download_grabbed: true,
+            media_available: true,
+            download_failed: true,
+        }
+    }
+}
+
 impl Config {
     /// Loads config from `MEDIARR_CONFIG` env var or `./config.toml`.
     pub fn load_default() -> Result<Self, ConfigError> {
@@ -421,6 +499,52 @@ impl Config {
             if self.auth.oidc.client_id.trim().is_empty() {
                 return Err(ConfigError::Validation(
                     "auth.oidc.client_id is required when auth.oidc.enabled = true".into(),
+                ));
+            }
+        }
+        if self.notifications.ntfy.timeout_seconds == 0 {
+            return Err(ConfigError::Validation(
+                "notifications.ntfy.timeout_seconds must be > 0".into(),
+            ));
+        }
+        if !(1..=5).contains(&self.notifications.ntfy.priority) {
+            return Err(ConfigError::Validation(
+                "notifications.ntfy.priority must be between 1 and 5".into(),
+            ));
+        }
+        if self.notifications.ntfy.enabled {
+            let ntfy = &self.notifications.ntfy;
+            if ntfy.url.trim().is_empty() {
+                return Err(ConfigError::Validation(
+                    "notifications.ntfy.url is required when notifications.ntfy.enabled = true"
+                        .into(),
+                ));
+            }
+            let topic = ntfy.topic.trim();
+            if topic.is_empty() {
+                return Err(ConfigError::Validation(
+                    "notifications.ntfy.topic is required when notifications.ntfy.enabled = true"
+                        .into(),
+                ));
+            }
+            if topic.contains('/') || topic.chars().any(char::is_whitespace) {
+                return Err(ConfigError::Validation(
+                    "notifications.ntfy.topic must not contain slashes or whitespace".into(),
+                ));
+            }
+            let has_token = !ntfy.token.trim().is_empty();
+            let has_user = !ntfy.username.trim().is_empty();
+            let has_pass = !ntfy.password.trim().is_empty();
+            if has_token && (has_user || has_pass) {
+                return Err(ConfigError::Validation(
+                    "notifications.ntfy: configure either token or username/password, not both"
+                        .into(),
+                ));
+            }
+            if has_user ^ has_pass {
+                return Err(ConfigError::Validation(
+                    "notifications.ntfy.username and notifications.ntfy.password must either both be set or both be empty"
+                        .into(),
                 ));
             }
         }
@@ -518,5 +642,14 @@ fn default_category_tv() -> String {
     "mediarr-tv".to_string()
 }
 fn default_poll_interval_seconds() -> u64 {
+    15
+}
+fn default_ntfy_url() -> String {
+    "https://ntfy.sh".to_string()
+}
+fn default_ntfy_priority() -> u8 {
+    3
+}
+fn default_ntfy_timeout_seconds() -> u64 {
     15
 }

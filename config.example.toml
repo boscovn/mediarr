@@ -118,3 +118,26 @@ category_movies = "mediarr-movies"
 category_tv = "mediarr-tv"
 poll_interval_seconds = 15
 auto_import = true
+
+[notifications.ntfy]
+# Push notifications via ntfy.sh or a self-hosted ntfy server.
+enabled = false
+url = "https://ntfy.sh"
+topic = ""
+# Optional authentication: set either an access token (tk_...) OR username + password.
+token = ""
+username = ""
+password = ""
+# Default priority: 1 (min), 2 (low), 3 (default), 4 (high), 5 (urgent)
+priority = 3
+# Optional extra ntfy tags/emojis appended to every notification (e.g. ["mediarr"])
+tags = []
+timeout_seconds = 15
+
+[notifications.ntfy.events]
+request_created = true
+request_approved = true
+request_declined = true
+download_grabbed = true
+media_available = true
+download_failed = true

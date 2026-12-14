@@ -579,3 +579,135 @@ async fn ui_i18n_switches_between_en_and_es_and_admin_can_override_media_languag
 
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn admin_status_displays_ntfy_health_and_sends_test_notification() {
+    let ntfy_server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/health"))
+        .and(header("Authorization", "Bearer tk_super_secret_token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "healthy": true
+        })))
+        .mount(&ntfy_server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(header("Authorization", "Bearer tk_super_secret_token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "test-msg"
+        })))
+        .expect(1)
+        .mount(&ntfy_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.auth.secure_cookies = false;
+    cfg.metadata.tmdb.api_key = String::new();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.downloads.qbittorrent.url = String::new();
+    cfg.notifications.ntfy.enabled = true;
+    cfg.notifications.ntfy.url = ntfy_server.uri();
+    cfg.notifications.ntfy.topic = "mediarr-alerts".into();
+    cfg.notifications.ntfy.token = "tk_super_secret_token".into();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    cfg.server.base_url = base.clone();
+
+    let state = AppState::new(cfg, pool).unwrap();
+    let router = app::build_router(state, None);
+    let server_handle = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    let admin_jar = Arc::new(Jar::default());
+    let admin_client = reqwest::Client::builder()
+        .cookie_provider(admin_jar)
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    let reg = admin_client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "admin@ntfy.test"),
+            ("username", "ntfyadmin"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg.status(), StatusCode::SEE_OTHER);
+
+    // 1. Admin GET /admin/status displays healthy ntfy status without leaking secrets
+    let status_html = admin_client
+        .get(format!("{base}/admin/status"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(status_html.contains("ntfy Notifications"));
+    assert!(status_html.contains("Connected (topic: mediarr-alerts)"));
+    assert!(status_html.contains("Send Test Notification"));
+    assert!(
+        !status_html.contains("tk_super_secret_token"),
+        "ntfy token must never appear in HTML"
+    );
+
+    // 2. Admin POST /admin/status/ntfy-test dispatches test notification
+    let test_post = admin_client
+        .post(format!("{base}/admin/status/ntfy-test"))
+        .header("Origin", &base)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(test_post.status(), StatusCode::SEE_OTHER);
+    let loc = test_post
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        loc.contains("msg="),
+        "expected success redirect after ntfy test, got {loc}"
+    );
+
+    // 3. Regular user is forbidden from triggering test notifications
+    let user_jar = Arc::new(Jar::default());
+    let user_client = reqwest::Client::builder()
+        .cookie_provider(user_jar)
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+    let reg_u = user_client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "member@ntfy.test"),
+            ("username", "member"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_u.status(), StatusCode::SEE_OTHER);
+
+    let forbidden = user_client
+        .post(format!("{base}/admin/status/ntfy-test"))
+        .header("Origin", &base)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    server_handle.abort();
+}

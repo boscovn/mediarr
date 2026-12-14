@@ -3,6 +3,7 @@ use std::fs;
 use mediarr::config::{Config, ImportMode, LanguageConfig, MediaConfig};
 use mediarr::db::requests::EpisodeRef;
 use mediarr::db::{self, downloads, media, requests as db_requests, users};
+use mediarr::integrations::ntfy::{NtfyClient, NtfyPayload};
 use mediarr::integrations::prowlarr::{ProwlarrClient, ProwlarrRelease, TorrentPayload};
 use mediarr::integrations::qbittorrent::QbittorrentClient;
 use mediarr::integrations::tmdb::{MediaKind, TmdbClient};
@@ -1932,5 +1933,445 @@ async fn per_movie_and_tv_language_overrides_persist_and_drive_auto_grab() {
         grabbed.title.contains("Castellano"),
         "expected per-movie override to grab Castellano over Japanese, got {}",
         grabbed.title
+    );
+}
+
+#[test]
+fn ntfy_config_validation_checks_required_fields_and_auth() {
+    let missing_topic = r#"
+[notifications.ntfy]
+enabled = true
+url = "https://ntfy.sh"
+topic = ""
+"#;
+    assert!(
+        Config::parse_str(missing_topic)
+            .unwrap_err()
+            .to_string()
+            .contains("notifications.ntfy.topic")
+    );
+
+    let bad_topic = r#"
+[notifications.ntfy]
+enabled = true
+url = "https://ntfy.sh"
+topic = "bad/topic"
+"#;
+    assert!(
+        Config::parse_str(bad_topic)
+            .unwrap_err()
+            .to_string()
+            .contains("slashes or whitespace")
+    );
+
+    let bad_priority = r#"
+[notifications.ntfy]
+priority = 6
+"#;
+    assert!(
+        Config::parse_str(bad_priority)
+            .unwrap_err()
+            .to_string()
+            .contains("priority")
+    );
+
+    let zero_timeout = r#"
+[notifications.ntfy]
+timeout_seconds = 0
+"#;
+    assert!(
+        Config::parse_str(zero_timeout)
+            .unwrap_err()
+            .to_string()
+            .contains("timeout_seconds")
+    );
+
+    let both_auth = r#"
+[notifications.ntfy]
+enabled = true
+topic = "mediarr"
+token = "tk_abc"
+username = "alice"
+password = "secret"
+"#;
+    assert!(
+        Config::parse_str(both_auth)
+            .unwrap_err()
+            .to_string()
+            .contains("not both")
+    );
+
+    let half_basic = r#"
+[notifications.ntfy]
+enabled = true
+topic = "mediarr"
+username = "alice"
+"#;
+    assert!(
+        Config::parse_str(half_basic)
+            .unwrap_err()
+            .to_string()
+            .contains("both be set or both be empty")
+    );
+
+    let valid_token = r#"
+[notifications.ntfy]
+enabled = true
+url = "https://ntfy.example.com"
+topic = "mediarr-alerts"
+token = "tk_valid"
+priority = 4
+tags = ["mediarr"]
+"#;
+    let parsed = Config::parse_str(valid_token).expect("valid token ntfy config should parse");
+    assert!(parsed.notifications.ntfy.enabled);
+    assert_eq!(parsed.notifications.ntfy.priority, 4);
+    assert!(parsed.notifications.ntfy.events.media_available);
+
+    let valid_basic = r#"
+[notifications.ntfy]
+enabled = true
+url = "https://ntfy.example.com"
+topic = "mediarr-alerts"
+username = "alice"
+password = "secret"
+"#;
+    Config::parse_str(valid_basic).expect("valid basic auth ntfy config should parse");
+}
+
+#[tokio::test]
+async fn ntfy_client_sends_json_with_auth_and_checks_health() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/health"))
+        .and(header("Authorization", "Bearer tk_secret_token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "healthy": true
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(header("Authorization", "Bearer tk_secret_token"))
+        .and(wiremock::matchers::body_json(serde_json::json!({
+            "topic": "mediarr-alerts",
+            "title": "Available: Dune (2021)",
+            "message": "Imported and ready to watch.",
+            "priority": 4,
+            "tags": ["popcorn", "mediarr"],
+            "click": "https://mediarr.example/movie/438631",
+            "attach": "https://image.tmdb.org/t/p/w342/poster.jpg"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "abc123"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.notifications.ntfy.enabled = true;
+    cfg.notifications.ntfy.url = server.uri();
+    cfg.notifications.ntfy.topic = "mediarr-alerts".into();
+    cfg.notifications.ntfy.token = "tk_secret_token".into();
+    cfg.notifications.ntfy.priority = 4;
+    cfg.notifications.ntfy.tags = vec!["mediarr".into(), "popcorn".into()];
+
+    let client = NtfyClient::new(cfg.notifications.ntfy.clone()).unwrap();
+    let debug_str = format!("{client:?}");
+    assert!(
+        !debug_str.contains("tk_secret_token"),
+        "Debug output must never leak token"
+    );
+
+    let health = client.health_check().await;
+    assert!(health.ok, "expected healthy ntfy: {}", health.message);
+    assert!(health.message.contains("mediarr-alerts"));
+
+    client
+        .send(NtfyPayload {
+            title: "Available: Dune (2021)".into(),
+            message: "Imported and ready to watch.".into(),
+            priority: None,
+            tags: vec!["popcorn".into()],
+            click: Some("https://mediarr.example/movie/438631".into()),
+            attach: Some("https://image.tmdb.org/t/p/w342/poster.jpg".into()),
+        })
+        .await
+        .expect("ntfy send should succeed");
+
+    // Basic auth and error reporting
+    let basic_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(header("Authorization", "Basic YWxpY2U6c2VjcmV0"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "error": "forbidden"
+        })))
+        .expect(1)
+        .mount(&basic_server)
+        .await;
+
+    let mut basic_cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    basic_cfg.notifications.ntfy.enabled = true;
+    basic_cfg.notifications.ntfy.url = basic_server.uri();
+    basic_cfg.notifications.ntfy.topic = "private-topic".into();
+    basic_cfg.notifications.ntfy.username = "alice".into();
+    basic_cfg.notifications.ntfy.password = "secret".into();
+
+    let basic_client = NtfyClient::new(basic_cfg.notifications.ntfy).unwrap();
+    let err = basic_client
+        .send(NtfyPayload {
+            title: "Test".into(),
+            message: "Body".into(),
+            priority: None,
+            tags: vec![],
+            click: None,
+            attach: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("403"));
+    assert!(err.to_string().contains("forbidden"));
+
+    // Disabled client returns healthy "Disabled" and refuses to send
+    let disabled = NtfyClient::new(Default::default()).unwrap();
+    assert!(!disabled.is_enabled());
+    let disabled_health = disabled.health_check().await;
+    assert!(disabled_health.ok);
+    assert_eq!(disabled_health.message, "Disabled");
+}
+
+#[tokio::test]
+async fn ntfy_notifications_fire_across_request_download_and_import_lifecycle() {
+    let tmdb = MockServer::start().await;
+    let prowlarr = MockServer::start().await;
+    let qbit = MockServer::start().await;
+    let ntfy = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/movie/438631"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 438631,
+            "title": "Dune",
+            "original_title": "Dune",
+            "original_language": "en",
+            "overview": "Desert planet.",
+            "release_date": "2021-09-15",
+            "poster_path": "/dune.jpg",
+            "runtime": 155,
+            "external_ids": { "imdb_id": "tt1160419" }
+        })))
+        .mount(&tmdb)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "guid": "rel-1",
+                "title": "Dune.2021.1080p.BluRay.x265-GRP",
+                "indexer": "TestTracker",
+                "indexerId": 1,
+                "size": 5000000000i64,
+                "seeders": 42,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:abcdef123456"
+            }
+        ])))
+        .mount(&prowlarr)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/auth/login"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&qbit)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/add"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&qbit)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "ok"
+        })))
+        .mount(&ntfy)
+        .await;
+
+    let tmp = TempDir::new().unwrap();
+    let dl_dir = tmp.path().join("downloads");
+    let movie_dir = tmp.path().join("movies");
+    fs::create_dir_all(&dl_dir).unwrap();
+    fs::create_dir_all(&movie_dir).unwrap();
+
+    // Create a completed video file larger than MIN_VIDEO_BYTES (10 MiB)
+    let completed_file = dl_dir.join("Dune.2021.1080p.BluRay.x265.mkv");
+    fs::write(&completed_file, vec![0u8; 10 * 1024 * 1024 + 1024]).unwrap();
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.server.base_url = "https://mediarr.local".into();
+    cfg.media.movie_directory = movie_dir.clone();
+    cfg.media.download_directory = dl_dir.clone();
+    cfg.metadata.tmdb.base_url = tmdb.uri();
+    cfg.metadata.tmdb.api_key = "tmdb-key".into();
+    cfg.indexers.prowlarr.url = prowlarr.uri();
+    cfg.indexers.prowlarr.api_key = "prow-key".into();
+    cfg.downloads.qbittorrent.url = qbit.uri();
+    cfg.notifications.ntfy.enabled = true;
+    cfg.notifications.ntfy.url = ntfy.uri();
+    cfg.notifications.ntfy.topic = "mediarr-events".into();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg.clone(), pool.clone()).unwrap();
+
+    let admin = register_user(&state, "admin@test.local", "admin", "password123", false)
+        .await
+        .unwrap();
+    let member = register_user(&state, "bob@test.local", "bob", "password123", false)
+        .await
+        .unwrap();
+
+    // 1. Member requests Dune -> triggers request_created (pending)
+    let req = requests::request_movie(&state, &member, 438631, Some("Please!".into()))
+        .await
+        .unwrap();
+    assert_eq!(req.status, "pending");
+
+    // 2. Admin approves + auto-grabs -> triggers request_approved + download_grabbed
+    requests::approve_request(&state, &admin, req.id, true)
+        .await
+        .unwrap();
+
+    // 3. qBittorrent reports completed download -> worker auto-imports -> triggers media_available
+    let dl_rows = downloads::list_active(&pool).await.unwrap();
+    assert_eq!(dl_rows.len(), 1);
+    let dl_tag = dl_rows[0].tag.clone();
+
+    Mock::given(method("GET"))
+        .and(path("/api/v2/torrents/info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "hash": "abcdef123456",
+                "name": "Dune.2021.1080p.BluRay.x265-GRP",
+                "state": "uploading",
+                "progress": 1.0,
+                "save_path": dl_dir.to_string_lossy(),
+                "content_path": completed_file.to_string_lossy(),
+                "tags": dl_tag
+            }
+        ])))
+        .mount(&qbit)
+        .await;
+
+    worker::sync_downloads_once(&state).await.unwrap();
+
+    // 4. Another request declined -> triggers request_declined
+    let req2 = db_requests::create_request(
+        &pool,
+        member.id,
+        "movie",
+        438631,
+        req.movie_id,
+        None,
+        None,
+        "pending",
+        None,
+    )
+    .await
+    .unwrap();
+    requests::decline_request(&state, &admin, req2.id, Some("Already own it"))
+        .await
+        .unwrap();
+
+    let received = ntfy.received_requests().await.unwrap();
+    let titles: Vec<String> = received
+        .iter()
+        .map(|r| {
+            let v: serde_json::Value = r.body_json().unwrap();
+            assert_eq!(v["topic"], "mediarr-events");
+            v["title"].as_str().unwrap().to_string()
+        })
+        .collect();
+
+    assert_eq!(
+        titles,
+        vec![
+            "New Movie Request: Dune (2021)",
+            "Request Approved: Dune (2021)",
+            "Download Grabbed: Dune (2021)",
+            "Available: Dune (2021)",
+            "Request Declined: Dune (2021)",
+        ]
+    );
+
+    // 5. Event toggle disables specific notifications (e.g. request_declined = false)
+    let mut muted_cfg = cfg.clone();
+    muted_cfg.notifications.ntfy.events.request_declined = false;
+    let muted_state = AppState::new(muted_cfg, pool.clone()).unwrap();
+
+    let req3 = db_requests::create_request(
+        &pool,
+        member.id,
+        "movie",
+        438631,
+        req.movie_id,
+        None,
+        None,
+        "pending",
+        None,
+    )
+    .await
+    .unwrap();
+    requests::decline_request(&muted_state, &admin, req3.id, None)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        ntfy.received_requests().await.unwrap().len(),
+        5,
+        "muted request_declined event should not dispatch a notification"
+    );
+
+    // 6. Missing torrent after grace period triggers download_failed notification
+    let failed_dl = downloads::create_download(
+        &pool,
+        &downloads::NewDownload {
+            media_type: "movie".into(),
+            movie_id: req.movie_id,
+            tv_show_id: None,
+            season_number: None,
+            episode_number: None,
+            request_id: Some(req.id),
+            title: "Dune.2021.BROKEN.TORRENT".into(),
+            indexer_name: "TestTracker".into(),
+            info_hash: Some("deadbeef".into()),
+            download_url: "magnet:?xt=urn:btih:deadbeef".into(),
+            size_bytes: 1_000_000_000,
+        },
+    )
+    .await
+    .unwrap();
+    downloads::update_status(&pool, failed_dl.id, "downloading", None)
+        .await
+        .unwrap();
+
+    worker::sync_downloads_once_with_grace(&state, 0)
+        .await
+        .unwrap();
+
+    let all_received = ntfy.received_requests().await.unwrap();
+    assert_eq!(all_received.len(), 6);
+    let last: serde_json::Value = all_received.last().unwrap().body_json().unwrap();
+    assert_eq!(last["title"], "Download Failed: Dune (2021)");
+    assert!(
+        last["message"]
+            .as_str()
+            .unwrap()
+            .contains("Dune.2021.BROKEN.TORRENT")
     );
 }
