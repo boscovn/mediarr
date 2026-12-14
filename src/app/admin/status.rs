@@ -6,15 +6,18 @@ use topcoat::view::{View, class, view};
 
 use crate::components::app_shell;
 use crate::db;
+use crate::i18n::{active_locale_code, strip_isolates, t};
 use crate::integrations::HealthStatus;
 use crate::services::auth::require_admin;
+use crate::services::languages::{LanguagePreference, format_preference_summary};
 use crate::services::oidc::OidcClient;
 use crate::state::AppState;
 
-#[page(with(Metadata::new().title("System & Config — Mediarr Admin")))]
+#[page(with(Metadata::new().title(t!(title_admin_status))))]
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let admin = require_admin(cx).await?;
     let state: &AppState = context(cx);
+    let ui_locale = active_locale_code(cx);
 
     let (tmdb_health, prowlarr_health, qbit_health, oidc_health, db_stats) = tokio::join!(
         state.tmdb.health_check(),
@@ -26,19 +29,22 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let stats = db_stats.unwrap_or_default();
 
     let cfg = &state.config;
+    let oidc_name = cfg.auth.oidc.display_name.as_str();
     let auth_mode = match (cfg.auth.local_enabled, cfg.auth.oidc.enabled) {
-        (true, true) => format!("Local + OIDC ({})", cfg.auth.oidc.display_name),
-        (false, true) => format!("OIDC Only ({})", cfg.auth.oidc.display_name),
-        (true, false) => "Local Accounts".to_string(),
-        (false, false) => "None".to_string(),
+        (true, true) => strip_isolates(&t!(admin_status_auth_local_oidc, provider: oidc_name).resolve(cx)),
+        (false, true) => strip_isolates(&t!(admin_status_auth_oidc_only, provider: oidc_name).resolve(cx)),
+        (true, false) => t!(admin_status_auth_local).resolve(cx).into_owned(),
+        (false, false) => t!(admin_status_auth_none).resolve(cx).into_owned(),
     };
     let redirect_uri = OidcClient::redirect_uri(&cfg.server.base_url);
+    let default_lang_pref = LanguagePreference::from_config(&cfg.media.languages);
+    let default_lang_summary = format_preference_summary(&default_lang_pref, None, &ui_locale);
 
-    let checks: [(&str, HealthStatus); 4] = [
-        ("TMDB Metadata", tmdb_health),
-        ("Prowlarr (Torrents)", prowlarr_health),
-        ("qBittorrent Web", qbit_health),
-        ("OIDC Auth", oidc_health),
+    let checks: [(String, HealthStatus); 4] = [
+        (t!(admin_status_tmdb).resolve(cx).into_owned(), tmdb_health),
+        (t!(admin_status_prowlarr).resolve(cx).into_owned(), prowlarr_health),
+        (t!(admin_status_qbit).resolve(cx).into_owned(), qbit_health),
+        (t!(admin_status_oidc).resolve(cx).into_owned(), oidc_health),
     ];
 
     Ok(view! {
@@ -47,9 +53,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             active: "admin-status",
             <div class="space-y-6">
                 <div>
-                    <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">"System"</h1>
+                    <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">(t!(nav_system))</h1>
                     <p class="mt-1 text-sm text-zinc-400">
-                        "Integration health and read-only configuration loaded from config.toml (secrets redacted)."
+                        (t!(admin_status_subtitle))
                     </p>
                 </div>
 
@@ -67,7 +73,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                         "h-1.5 w-1.5 rounded-full",
                                         "bg-emerald-400" if health.ok else "bg-rose-400"
                                     ))></span>
-                                    if health.ok { "Healthy" } else { "Offline" }
+                                    if health.ok { (t!(admin_status_healthy)) } else { (t!(admin_status_offline)) }
                                 </span>
                             </div>
                             <p class="mt-2 font-mono text-xs text-zinc-400">(&health.message)</p>
@@ -77,23 +83,23 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
                 <section class="grid grid-cols-2 gap-3 sm:grid-cols-4">
                     <div class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4">
-                        <div class="text-xs text-zinc-500">"Users"</div>
+                        <div class="text-xs text-zinc-500">(t!(nav_users))</div>
                         <div class="mt-1 font-mono text-2xl font-semibold tabular-nums text-zinc-50">(stats.users)</div>
                     </div>
                     <div class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4">
-                        <div class="text-xs text-zinc-500">"Movies (Avail / Total)"</div>
+                        <div class="text-xs text-zinc-500">(t!(admin_status_movies_ratio))</div>
                         <div class="mt-1 font-mono text-2xl font-semibold tabular-nums text-zinc-50">
                             (stats.movies_available) " / " (stats.movies)
                         </div>
                     </div>
                     <div class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4">
-                        <div class="text-xs text-zinc-500">"Series / Episodes"</div>
+                        <div class="text-xs text-zinc-500">(t!(admin_status_series_episodes))</div>
                         <div class="mt-1 font-mono text-2xl font-semibold tabular-nums text-zinc-50">
                             (stats.tv_shows) " / " (stats.episodes_available)
                         </div>
                     </div>
                     <div class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4">
-                        <div class="text-xs text-zinc-500">"Pending / Active DLs"</div>
+                        <div class="text-xs text-zinc-500">(t!(admin_status_pending_active))</div>
                         <div class="mt-1 font-mono text-2xl font-semibold tabular-nums text-zinc-50">
                             (stats.pending_requests) " / " (stats.active_downloads)
                         </div>
@@ -101,47 +107,51 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 </section>
 
                 <section class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5 sm:p-6">
-                    <h2 class="text-sm font-semibold text-zinc-100">"Active config.toml Settings"</h2>
+                    <h2 class="text-sm font-semibold text-zinc-100">(t!(admin_status_config_heading))</h2>
                     <dl class="mt-4 grid grid-cols-1 gap-x-8 gap-y-4 text-sm sm:grid-cols-2">
                         <div>
-                            <dt class="text-xs text-zinc-500">"Server Address"</dt>
+                            <dt class="text-xs text-zinc-500">(t!(admin_status_server_addr))</dt>
                             <dd class="mt-0.5 font-mono text-xs text-zinc-200">(format!("{}:{}", cfg.server.host, cfg.server.port))</dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">"Authentication Mode"</dt>
+                            <dt class="text-xs text-zinc-500">(t!(admin_status_auth_mode))</dt>
                             <dd class="mt-0.5 font-mono text-xs text-zinc-100">(&auth_mode)</dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">"OIDC Callback Redirect URI"</dt>
+                            <dt class="text-xs text-zinc-500">(t!(admin_status_oidc_redirect))</dt>
                             <dd class="mt-0.5 font-mono text-xs text-zinc-200">(&redirect_uri)</dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">"SQLite Database"</dt>
+                            <dt class="text-xs text-zinc-500">(t!(admin_status_sqlite))</dt>
                             <dd class="mt-0.5 font-mono text-xs text-zinc-200">(cfg.database.path.display().to_string())</dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">"Movies Directory"</dt>
+                            <dt class="text-xs text-zinc-500">(t!(admin_status_movies_dir))</dt>
                             <dd class="mt-0.5 font-mono text-xs text-zinc-200">(cfg.media.movie_directory.display().to_string())</dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">"TV Directory"</dt>
+                            <dt class="text-xs text-zinc-500">(t!(admin_status_tv_dir))</dt>
                             <dd class="mt-0.5 font-mono text-xs text-zinc-200">(cfg.media.tv_directory.display().to_string())</dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">"Import Mode"</dt>
+                            <dt class="text-xs text-zinc-500">(t!(admin_status_import_mode))</dt>
                             <dd class="mt-0.5 font-mono text-xs text-zinc-200">(cfg.media.import_mode.as_str())</dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">"Prowlarr URL (Torrents only)"</dt>
+                            <dt class="text-xs text-zinc-500">(t!(admin_status_audio_languages))</dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(&default_lang_summary)</dd>
+                        </div>
+                        <div>
+                            <dt class="text-xs text-zinc-500">(t!(admin_status_prowlarr_url))</dt>
                             <dd class="mt-0.5 font-mono text-xs text-zinc-200">(&cfg.indexers.prowlarr.url)</dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">"qBittorrent URL"</dt>
+                            <dt class="text-xs text-zinc-500">(t!(admin_status_qbit_url))</dt>
                             <dd class="mt-0.5 font-mono text-xs text-zinc-200">(&cfg.downloads.qbittorrent.url)</dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">"Scoring Rules Loaded"</dt>
-                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(cfg.indexers.scoring_rules.len()) " rules"</dd>
+                            <dt class="text-xs text-zinc-500">(t!(admin_status_scoring_rules))</dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(t!(admin_status_rules_count, count: cfg.indexers.scoring_rules.len()))</dd>
                         </div>
                     </dl>
                 </section>

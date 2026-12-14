@@ -6,6 +6,9 @@ use serde::Serialize;
 
 use crate::config::{IndexersConfig, ScoringRule};
 use crate::integrations::prowlarr::ProwlarrRelease;
+use crate::services::languages::{
+    DetectedAudio, LanguagePreference, detect_release_audio, score_release_language,
+};
 
 static RE_SE_EP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bS(\d{1,2})E(\d{1,3})\b").unwrap());
@@ -19,8 +22,9 @@ static RE_SEASON_RANGE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RE_COMPLETE_SERIES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bComplete\s+Series\b").unwrap());
-static RE_SEASON_ONLY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(?:S(\d{1,2})(?:\b|[^E\d])|Season\s*(\d{1,2})\b)").unwrap());
+static RE_SEASON_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:S(\d{1,2})(?:\b|[^E\d])|Season\s*(\d{1,2})\b)").unwrap()
+});
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ParsedReleaseMeta {
@@ -32,6 +36,14 @@ pub struct ParsedReleaseMeta {
     pub episode: Option<i32>,
     pub is_season_pack: bool,
     pub is_multi_season: bool,
+    pub audio: DetectedAudio,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ReleaseScoringContext<'a> {
+    pub accepted_titles: Vec<&'a str>,
+    pub original_language: Option<&'a str>,
+    pub language_preference: Option<&'a LanguagePreference>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,7 +58,10 @@ pub struct ScoredRelease {
 pub fn parse_release_title(title: &str) -> ParsedReleaseMeta {
     let lower = title.to_ascii_lowercase();
 
-    let resolution = if contains_token(&lower, "2160p") || contains_token(&lower, "4k") || contains_token(&lower, "uhd") {
+    let resolution = if contains_token(&lower, "2160p")
+        || contains_token(&lower, "4k")
+        || contains_token(&lower, "uhd")
+    {
         Some("2160p".to_string())
     } else if contains_token(&lower, "1080p") {
         Some("1080p".to_string())
@@ -58,17 +73,12 @@ pub fn parse_release_title(title: &str) -> ParsedReleaseMeta {
         None
     };
 
-    let codec = if contains_any_token(
-        &lower,
-        &["x265", "h265", "h.265", "h 265", "h-265", "hevc"],
-    ) {
+    let codec = if contains_any_token(&lower, &["x265", "h265", "h.265", "h 265", "h-265", "hevc"])
+    {
         Some("HEVC".to_string())
     } else if contains_any_token(&lower, &["av1"]) {
         Some("AV1".to_string())
-    } else if contains_any_token(
-        &lower,
-        &["x264", "h264", "h.264", "h 264", "h-264", "avc"],
-    ) {
+    } else if contains_any_token(&lower, &["x264", "h264", "h.264", "h 264", "h-264", "avc"]) {
         Some("H264".to_string())
     } else {
         None
@@ -123,7 +133,11 @@ pub fn parse_release_title(title: &str) -> ParsedReleaseMeta {
                 })
                 .collect();
             let start = seasons.iter().next().copied();
-            let end = seasons.iter().next_back().copied().filter(|e| Some(*e) != start);
+            let end = seasons
+                .iter()
+                .next_back()
+                .copied()
+                .filter(|e| Some(*e) != start);
             (start, end, None, true, true)
         } else {
             let seasons: BTreeSet<i32> = RE_SEASON_ONLY
@@ -145,6 +159,8 @@ pub fn parse_release_title(title: &str) -> ParsedReleaseMeta {
             }
         };
 
+    let audio = detect_release_audio(title, &[]);
+
     ParsedReleaseMeta {
         resolution,
         codec,
@@ -154,6 +170,7 @@ pub fn parse_release_title(title: &str) -> ParsedReleaseMeta {
         episode,
         is_season_pack,
         is_multi_season,
+        audio,
     }
 }
 
@@ -189,9 +206,23 @@ pub fn score_releases_for_target_with_title(
     target: ReleaseTarget,
     expected_title: Option<&str>,
 ) -> Vec<ScoredRelease> {
+    let ctx = ReleaseScoringContext {
+        accepted_titles: expected_title.into_iter().collect(),
+        original_language: None,
+        language_preference: None,
+    };
+    score_releases_with_context(releases, config, target, &ctx)
+}
+
+pub fn score_releases_with_context(
+    releases: Vec<ProwlarrRelease>,
+    config: &IndexersConfig,
+    target: ReleaseTarget,
+    ctx: &ReleaseScoringContext<'_>,
+) -> Vec<ScoredRelease> {
     let mut scored: Vec<ScoredRelease> = releases
         .into_iter()
-        .map(|rel| score_one(rel, config, target, expected_title))
+        .map(|rel| score_one(rel, config, target, ctx))
         .collect();
 
     scored.sort_by(|a, b| {
@@ -212,19 +243,38 @@ fn score_one(
     release: ProwlarrRelease,
     config: &IndexersConfig,
     target: ReleaseTarget,
-    expected_title: Option<&str>,
+    ctx: &ReleaseScoringContext<'_>,
 ) -> ScoredRelease {
-    let meta = parse_release_title(&release.title);
+    let mut meta = parse_release_title(&release.title);
+    meta.audio = detect_release_audio(&release.title, &ctx.accepted_titles);
     let lower_title = release.title.to_ascii_lowercase();
 
     let mut score: i32 = 0;
     let mut matched_rules = Vec::new();
+    let mut language_rejected = false;
 
-    if let Some(expected) = expected_title
-        && !title_matches_release(expected, &release.title, target)
+    let non_empty_titles: Vec<&str> = ctx
+        .accepted_titles
+        .iter()
+        .copied()
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+    if !non_empty_titles.is_empty()
+        && !non_empty_titles
+            .iter()
+            .any(|expected| title_matches_release(expected, &release.title, target))
     {
         score -= 10000;
         matched_rules.push("-10000 wrong-title".to_string());
+    }
+
+    // Audio / dub language scoring (taking TMDB original_language into account)
+    if let Some(lang_pref) = ctx.language_preference {
+        let lang_outcome =
+            score_release_language(&meta.audio, ctx.original_language, lang_pref);
+        score += lang_outcome.score_delta;
+        matched_rules.extend(lang_outcome.reasons);
+        language_rejected = lang_outcome.rejected;
     }
 
     // Preferred resolution bonus (earlier entries in preferred_resolutions rank higher)
@@ -307,7 +357,8 @@ fn score_one(
         score += seeder_bonus.min(120);
     }
 
-    let rejected = seeders < config.prowlarr.min_seeders || score <= -5000;
+    let rejected =
+        seeders < config.prowlarr.min_seeders || score <= -5000 || language_rejected;
 
     ScoredRelease {
         release,
@@ -378,8 +429,7 @@ fn expected_part_matches(part: &str, scope_words: &[String], scope_joined: &str)
         return true;
     }
     expected_words.iter().all(|w| {
-        scope_words.iter().any(|sw| sw == w)
-            || (w.len() >= 4 && scope_joined.contains(w.as_str()))
+        scope_words.iter().any(|sw| sw == w) || (w.len() >= 4 && scope_joined.contains(w.as_str()))
     })
 }
 

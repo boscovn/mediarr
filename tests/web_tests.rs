@@ -57,7 +57,10 @@ async fn ssr_auth_flow_and_rbac_guards_work_end_to_end() {
         .get("location")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    assert!(loc.contains("/login"), "expected redirect to /login, got {loc}");
+    assert!(
+        loc.contains("/login"),
+        "expected redirect to /login, got {loc}"
+    );
 
     // 2. GET /login and /register render SSR HTML
     let login_resp = client.get(format!("{base}/login")).send().await.unwrap();
@@ -86,7 +89,16 @@ async fn ssr_auth_flow_and_rbac_guards_work_end_to_end() {
     assert_eq!(post_reg.status(), StatusCode::SEE_OTHER);
 
     // 4. Authenticated admin can access all SSR pages
-    for path in ["/", "/movie", "/tv", "/requests", "/library", "/activity", "/admin/users", "/admin/status"] {
+    for path in [
+        "/",
+        "/movie",
+        "/tv",
+        "/requests",
+        "/library",
+        "/activity",
+        "/admin/users",
+        "/admin/status",
+    ] {
         let r = client.get(format!("{base}{path}")).send().await.unwrap();
         assert_eq!(
             r.status(),
@@ -95,10 +107,22 @@ async fn ssr_auth_flow_and_rbac_guards_work_end_to_end() {
         );
         let body = r.text().await.unwrap();
         assert!(body.contains("<!DOCTYPE html>"), "expected HTML on {path}");
-        assert!(body.contains("adminuser"), "expected username in nav on {path}");
-        assert!(body.contains("rel=\"icon\""), "expected inline favicon on {path}");
-        assert!(body.contains("id=\"global-search\""), "expected named search input on {path}");
-        assert!(body.contains("href=\"/library\""), "expected Library link in nav on {path}");
+        assert!(
+            body.contains("adminuser"),
+            "expected username in nav on {path}"
+        );
+        assert!(
+            body.contains("rel=\"icon\""),
+            "expected inline favicon on {path}"
+        );
+        assert!(
+            body.contains("id=\"global-search\""),
+            "expected named search input on {path}"
+        );
+        assert!(
+            body.contains("href=\"/library\""),
+            "expected Library link in nav on {path}"
+        );
         if path == "/requests" {
             assert!(
                 body.contains("status=partially_available"),
@@ -218,7 +242,12 @@ async fn oidc_authelia_lldap_group_mapping_and_auto_redirect_work_end_to_end() {
     let login_redir = client.get(format!("{base}/login")).send().await.unwrap();
     assert_eq!(login_redir.status(), StatusCode::SEE_OTHER);
     assert_eq!(
-        login_redir.headers().get("location").unwrap().to_str().unwrap(),
+        login_redir
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "/auth/oidc/login"
     );
 
@@ -239,7 +268,10 @@ async fn oidc_authelia_lldap_group_mapping_and_auto_redirect_work_end_to_end() {
     assert!(auth_url.starts_with(&format!("{issuer}/api/oidc/authorization")));
 
     let params = parse_query_map(&auth_url);
-    assert_eq!(params.get("code_challenge_method").map(String::as_str), Some("S256"));
+    assert_eq!(
+        params.get("code_challenge_method").map(String::as_str),
+        Some("S256")
+    );
     assert!(params.get("scope").unwrap().contains("groups"));
     let state_param = params.get("state").unwrap().clone();
     let nonce_param = params.get("nonce").unwrap().clone();
@@ -285,7 +317,10 @@ async fn oidc_authelia_lldap_group_mapping_and_auto_redirect_work_end_to_end() {
         .await
         .unwrap();
     assert_eq!(cb_resp.status(), StatusCode::SEE_OTHER);
-    assert_eq!(cb_resp.headers().get("location").unwrap().to_str().unwrap(), "/");
+    assert_eq!(
+        cb_resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/"
+    );
 
     let db_user = users::find_by_oidc_subject(&pool, "oidc-sub-admin-1")
         .await
@@ -351,6 +386,196 @@ auto_approve_tv_groups = ["tv_vip"]
     assert_eq!(role, "user");
     assert!(auto_m);
     assert!(!auto_t);
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn ui_i18n_switches_between_en_and_es_and_admin_can_override_media_language() {
+    let tmdb_server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/movie/693134"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 693134,
+            "title": "Dune: Part Two",
+            "original_title": "Dune: Part Two",
+            "original_language": "en",
+            "overview": "Follow the mythic journey of Paul Atreides.",
+            "release_date": "2024-02-27",
+            "runtime": 166,
+            "vote_average": 8.3,
+            "genres": [{"id": 878, "name": "Science Fiction"}],
+            "external_ids": {"imdb_id": "tt15239678"}
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.auth.secure_cookies = false;
+    cfg.metadata.tmdb.api_key = "test-tmdb-key".into();
+    cfg.metadata.tmdb.base_url = tmdb_server.uri();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.downloads.qbittorrent.url = String::new();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+    let router = app::build_router(state, None);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let server_handle = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    // 1. Accept-Language: es-ES automatically renders Spanish on public pages
+    let anon = reqwest::Client::builder()
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+    let es_login = anon
+        .get(format!("{base}/login"))
+        .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(es_login.status(), StatusCode::OK);
+    let es_login_html = es_login.text().await.unwrap();
+    assert!(es_login_html.contains("lang=\"es\""), "expected html lang=es");
+    assert!(es_login_html.contains("Iniciar sesión"));
+
+    // 2. Register Admin user, switch UI language to Spanish via POST /locale
+    let admin_jar = Arc::new(Jar::default());
+    let admin_client = reqwest::Client::builder()
+        .cookie_provider(admin_jar)
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    let reg = admin_client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "admin@i18n.test"),
+            ("username", "admin"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg.status(), StatusCode::SEE_OTHER);
+
+    let switch_es = admin_client
+        .post(format!("{base}/locale"))
+        .header("Origin", &base)
+        .form(&[("locale", "es"), ("redirect", "/requests")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(switch_es.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        switch_es.headers().get("location").unwrap().to_str().unwrap(),
+        "/requests"
+    );
+
+    // Confirm DB persisted ui_locale = "es"
+    let admin_row = users::find_by_email(&pool, "admin@i18n.test")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(admin_row.ui_locale.as_deref(), Some("es"));
+
+    // Spanish menus render on /requests without needing Accept-Language
+    let reqs_es = admin_client
+        .get(format!("{base}/requests"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(reqs_es.contains("lang=\"es\""));
+    assert!(reqs_es.contains("Solicitudes"));
+    assert!(reqs_es.contains("Películas"));
+    assert!(reqs_es.contains("Explorar"));
+
+    // 3. Switch back to English via POST /locale
+    let switch_en = admin_client
+        .post(format!("{base}/locale"))
+        .header("Origin", &base)
+        .form(&[("locale", "en"), ("redirect", "/movie/693134")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(switch_en.status(), StatusCode::SEE_OTHER);
+
+    // 4. Admin saves per-movie audio language override on /movie/693134/language
+    let save_override = admin_client
+        .post(format!("{base}/movie/693134/language"))
+        .header("Origin", &base)
+        .form(&[
+            ("mode", "save"),
+            ("lang_1", "es-ES"),
+            ("lang_2", "original"),
+            ("lang_3", ""),
+            ("prefer_dual_audio", "true"),
+            ("strict_languages", "true"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_override.status(), StatusCode::SEE_OTHER);
+
+    let movie_row = mediarr::db::media::find_movie_by_tmdb(&pool, 693134)
+        .await
+        .unwrap()
+        .expect("movie should be created when admin saves language override");
+    let ov = movie_row.language_override();
+    assert_eq!(ov.preferred, Some(vec!["es-ES".into(), "original".into()]));
+    assert_eq!(ov.prefer_dual_audio, Some(true));
+    assert_eq!(ov.strict, Some(true));
+
+    let movie_html = admin_client
+        .get(format!("{base}/movie/693134"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(movie_html.contains("Custom override"));
+    assert!(movie_html.contains("Original: English"));
+
+    // 5. Regular non-admin member is forbidden (403) from changing per-movie language overrides
+    let member_jar = Arc::new(Jar::default());
+    let member_client = reqwest::Client::builder()
+        .cookie_provider(member_jar)
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    let reg_m = member_client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "member@i18n.test"),
+            ("username", "member"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_m.status(), StatusCode::SEE_OTHER);
+
+    let forbidden = member_client
+        .post(format!("{base}/movie/693134/language"))
+        .header("Origin", &base)
+        .form(&[("mode", "save"), ("lang_1", "fr")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
 
     server_handle.abort();
 }

@@ -7,6 +7,7 @@ use topcoat::view::{View, view};
 
 use crate::components::{alert_box, app_shell, media_card};
 use crate::db::media;
+use crate::i18n::t;
 use crate::integrations::tmdb::{MediaKind, MediaSummary};
 use crate::services::auth::{require_admin, require_user};
 use crate::services::importer;
@@ -18,7 +19,7 @@ struct LibraryQuery {
     err: Option<String>,
 }
 
-#[page(with(Metadata::new().title("Library — Mediarr")))]
+#[page(with(Metadata::new().title(t!(title_library))))]
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let state: &AppState = context(cx);
@@ -48,6 +49,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     poster_path: m.poster_path,
                     backdrop_path: m.backdrop_path,
                     vote_average: 0.0,
+                    original_language: m.original_language,
                 },
                 status,
             )
@@ -68,6 +70,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     poster_path: t.poster_path,
                     backdrop_path: t.backdrop_path,
                     vote_average: 0.0,
+                    original_language: t.original_language,
                 },
                 status,
             )
@@ -81,9 +84,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             <div class="space-y-8">
                 <div class="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                        <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">"Library"</h1>
+                        <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">(t!(nav_library))</h1>
                         <p class="mt-1 text-sm text-zinc-400">
-                            "Tracked movies and series across your configured library folders."
+                            (t!(library_subtitle))
                         </p>
                     </div>
 
@@ -93,7 +96,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 type="submit"
                                 class="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
                             >
-                                "Scan Local Libraries"
+                                (t!(library_scan_local_button))
                             </button>
                         </form>
                     }
@@ -108,13 +111,13 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
                 <section class="space-y-4">
                     <div class="flex items-baseline gap-2.5">
-                        <h2 class="text-base font-semibold tracking-tight text-zinc-100">"Movies"</h2>
+                        <h2 class="text-base font-semibold tracking-tight text-zinc-100">(t!(nav_movies))</h2>
                         <span class="font-mono text-xs tabular-nums text-zinc-500">(movie_cards.len())</span>
                     </div>
 
                     if movie_cards.is_empty() {
                         <p class="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-8 text-sm text-zinc-400">
-                            "No movies tracked yet. Request a movie from Discover to get started."
+                            (t!(movies_empty_all))
                         </p>
                     } else {
                         <div class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
@@ -127,13 +130,13 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
                 <section class="space-y-4">
                     <div class="flex items-baseline gap-2.5">
-                        <h2 class="text-base font-semibold tracking-tight text-zinc-100">"Series"</h2>
+                        <h2 class="text-base font-semibold tracking-tight text-zinc-100">(t!(nav_tv))</h2>
                         <span class="font-mono text-xs tabular-nums text-zinc-500">(show_cards.len())</span>
                     </div>
 
                     if show_cards.is_empty() {
                         <p class="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-8 text-sm text-zinc-400">
-                            "No series tracked yet."
+                            (t!(library_series_empty))
                         </p>
                     } else {
                         <div class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
@@ -156,10 +159,11 @@ pub async fn scan(cx: &Cx) -> Result<SeeOther> {
 
     match importer::scan_libraries(&state.db, &state.config.media).await {
         Ok(summary) => {
-            let msg = format!(
-                "Library scan complete: {} movie(s) and {} episode(s) matched.",
-                summary.movies_matched, summary.episodes_matched
-            );
+            let msg = t!(
+                library_scan_done,
+                movies: summary.movies_matched,
+                episodes: summary.episodes_matched
+            ).resolve(cx).into_owned();
             Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
         }
         Err(err) => Ok(see_other(format!(

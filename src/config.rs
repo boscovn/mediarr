@@ -5,7 +5,9 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
-    #[error("configuration file not found at {path}. Copy config.example.toml to {path} or set MEDIARR_CONFIG.")]
+    #[error(
+        "configuration file not found at {path}. Copy config.example.toml to {path} or set MEDIARR_CONFIG."
+    )]
     NotFound { path: PathBuf },
     #[error("failed to read configuration file {path}: {source}")]
     Read {
@@ -94,6 +96,26 @@ impl ImportMode {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LanguageConfig {
+    #[serde(default = "default_preferred_languages")]
+    pub preferred: Vec<String>,
+    #[serde(default = "default_true")]
+    pub prefer_dual_audio: bool,
+    #[serde(default)]
+    pub strict: bool,
+}
+
+impl Default for LanguageConfig {
+    fn default() -> Self {
+        Self {
+            preferred: default_preferred_languages(),
+            prefer_dual_audio: true,
+            strict: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct MediaConfig {
     #[serde(default = "default_movie_dir")]
     pub movie_directory: PathBuf,
@@ -107,6 +129,8 @@ pub struct MediaConfig {
     pub remote_download_prefix: Option<PathBuf>,
     #[serde(default)]
     pub local_download_prefix: Option<PathBuf>,
+    #[serde(default)]
+    pub languages: LanguageConfig,
 }
 
 impl Default for MediaConfig {
@@ -118,6 +142,7 @@ impl Default for MediaConfig {
             import_mode: default_import_mode(),
             remote_download_prefix: None,
             local_download_prefix: None,
+            languages: LanguageConfig::default(),
         }
     }
 }
@@ -346,7 +371,9 @@ impl Config {
 
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.server.host.trim().is_empty() {
-            return Err(ConfigError::Validation("server.host cannot be empty".into()));
+            return Err(ConfigError::Validation(
+                "server.host cannot be empty".into(),
+            ));
         }
         if self.server.port == 0 {
             return Err(ConfigError::Validation("server.port must be > 0".into()));
@@ -372,6 +399,13 @@ impl Config {
                 "media.remote_download_prefix and media.local_download_prefix must either both be set or both be omitted"
                     .into(),
             ));
+        }
+        for lang in &self.media.languages.preferred {
+            if crate::services::languages::normalize_language_code(lang).is_none() {
+                return Err(ConfigError::Validation(format!(
+                    "media.languages.preferred contains unrecognized language code '{lang}'"
+                )));
+            }
         }
         if !self.auth.local_enabled && !self.auth.oidc.enabled {
             return Err(ConfigError::Validation(
@@ -429,6 +463,9 @@ fn default_download_dir() -> PathBuf {
 }
 fn default_import_mode() -> ImportMode {
     ImportMode::Hardlink
+}
+fn default_preferred_languages() -> Vec<String> {
+    vec!["original".to_string()]
 }
 fn default_true() -> bool {
     true

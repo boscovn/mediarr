@@ -16,6 +16,8 @@ A self-hosted, single-binary Rust alternative to [MediaManager](https://github.c
 - **qBittorrent Web API v2** integration (automatic cookie auth/re-auth, category + unique `mediarr-{id}` tagging, progress polling)
 - **Automatic post-download importer**: hardlinks (or copies/moves) completed movies and TV episodes/season packs into Jellyfin/Plex-compatible folder layouts, plus companion subtitles and a local library scanner
 - **Server-Side Rendered UI** with Topcoat `#[page]` / `#[layout]` / `#[component]` / `#[shard]` and Tailwind CSS v4
+- **Multi-language UI (`en`, `es`, extensible)** powered by Topcoat's built-in Fluent (`l10n-fluent`) catalogs under `l10n/{locale}.ftl`, with automatic `Accept-Language` negotiation and a persistent per-user/cookie language switcher
+- **Audio & dub language preferences**: declarative `[media.languages]` defaults in `config.toml` with ordered priorities, dynamic `"original"` resolution against TMDB's `original_language`, Spanish Castellano (`es-ES`) vs. Latino (`es-419`) distinction, Dual/Multi audio bonus, optional strict mode, and Admin per-movie / per-TV-show overrides on detail pages
 
 ## Getting Started (NixOS + `devenv.sh`)
 

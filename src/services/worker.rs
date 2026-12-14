@@ -11,8 +11,16 @@ const MISSING_TORRENT_GRACE_SECONDS: i64 = 60;
 
 pub fn spawn_background_worker(state: AppState) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let interval_secs = state.config.downloads.qbittorrent.poll_interval_seconds.max(5);
-        info!(interval_secs, "Background qBittorrent poller & importer started");
+        let interval_secs = state
+            .config
+            .downloads
+            .qbittorrent
+            .poll_interval_seconds
+            .max(5);
+        info!(
+            interval_secs,
+            "Background qBittorrent poller & importer started"
+        );
 
         loop {
             tokio::select! {
@@ -144,13 +152,8 @@ pub async fn reconcile_failed_download_media(
         requests::sync_movie_requests_status(db, movie_id, "failed").await?;
     }
     if let (Some(tv_show_id), Some(season_number)) = (dl.tv_show_id, dl.season_number) {
-        media::revert_season_episodes_downloading(
-            db,
-            tv_show_id,
-            season_number,
-            dl.episode_number,
-        )
-        .await?;
+        media::revert_season_episodes_downloading(db, tv_show_id, season_number, dl.episode_number)
+            .await?;
         requests::sync_tv_requests_status(db, tv_show_id).await?;
     }
     Ok(())

@@ -8,10 +8,17 @@ use topcoat::router::{href, module_param, page, query_params, route};
 use topcoat::runtime::{shard, signal};
 use topcoat::view::{View, view};
 
-use crate::components::{alert_box, app_shell, status_badge};
+use crate::components::{
+    alert_box, app_shell, detected_audio_badges, language_override_panel, status_badge,
+};
 use crate::db::media::{self, UpsertMovie};
 use crate::db::requests as db_requests;
+use crate::i18n::{active_locale_code, strip_isolates, t};
 use crate::services::auth::{require_admin, require_user};
+use crate::services::languages::{
+    MediaLanguageOverride, format_preference_summary, language_display_name,
+    normalize_language_code, normalize_language_list,
+};
 use crate::services::requests::{self, GrabTarget};
 use crate::services::scorer::{ScoredRelease, format_bytes};
 use crate::state::AppState;
@@ -41,11 +48,36 @@ pub struct GrabMovieForm {
     pub size_bytes: i64,
 }
 
-#[page(with(Metadata::new().title("Movie — Mediarr")))]
+#[derive(Deserialize)]
+pub struct LanguageOverrideForm {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub lang_1: String,
+    #[serde(default)]
+    pub lang_2: String,
+    #[serde(default)]
+    pub lang_3: String,
+    #[serde(default)]
+    pub prefer_dual_audio: String,
+    #[serde(default)]
+    pub strict_languages: String,
+}
+
+fn parse_tri_bool(val: &str) -> Option<bool> {
+    match val.trim() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+#[page(with(Metadata::new().title(t!(title_movie))))]
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let id = *tmdb_id(cx)?;
     let state: &AppState = context(cx);
+    let ui_locale = active_locale_code(cx);
 
     let q = query_params::<DetailQuery>(cx).ok();
     let msg = q.and_then(|q| q.msg.clone());
@@ -65,6 +97,16 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         .as_ref()
         .map(|m| m.status.clone())
         .or_else(|| latest_request.as_ref().map(|r| r.status.clone()));
+    let current_override = local_movie
+        .as_ref()
+        .map(|m| m.language_override())
+        .unwrap_or_default();
+    let effective_lang = current_override.resolve(&state.config.media.languages);
+    let lang_action = href!(update_language, tmdb_id: id).resolve(cx);
+
+    let hide_releases_label = t!(movie_hide_releases).resolve(cx).into_owned();
+    let search_prowlarr_label = t!(movie_search_prowlarr).resolve(cx).into_owned();
+    let note_placeholder = t!(movie_note_placeholder).resolve(cx).into_owned();
 
     Ok(view! {
         app_shell(
@@ -72,10 +114,13 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             active: "movies",
             match tmdb_details {
                 Err(err) => {
-                    let err_text = format!("Failed to load movie from TMDB: {err}");
+                    let err_str = err.to_string();
+                    let err_text = t!(movie_load_error, error: err_str.as_str()).resolve(cx).into_owned();
                     <div class="space-y-4">
                         alert_box(kind: "error", message: &err_text)
-                        <a href=(href!(crate::app::discover)) class="text-sm text-zinc-300 hover:text-white">"← Back to Discover"</a>
+                        <a href=(href!(crate::app::discover)) class="text-sm text-zinc-300 hover:text-white">
+                            "← " (t!(media_back_discover))
+                        </a>
                     </div>
                 }
                 Ok(movie) => {
@@ -84,6 +129,22 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     let year = movie.year();
                     let runtime = movie.runtime;
                     let imdb_id = movie.imdb_id();
+                    let orig_lang_code = movie
+                        .original_language
+                        .as_deref()
+                        .or_else(|| local_movie.as_ref().and_then(|m| m.original_language.as_deref()))
+                        .and_then(normalize_language_code);
+                    let orig_lang_badge = orig_lang_code.as_deref().map(|code| {
+                        let name = language_display_name(code, &ui_locale);
+                        strip_isolates(&t!(lang_original_badge, lang: name.as_str()).resolve(cx))
+                    });
+                    let audio_summary = format_preference_summary(
+                        &effective_lang,
+                        orig_lang_code.as_deref(),
+                        &ui_locale,
+                    );
+                    let audio_badge_text =
+                        strip_isolates(&t!(lang_audio_label, summary: audio_summary.as_str()).resolve(cx));
 
                     <div class="space-y-6">
                         if let Some(m) = msg {
@@ -107,23 +168,32 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                     if let Some(p) = poster {
                                         <img src=(p) alt=(&movie.title) class="aspect-[2/3] w-full object-cover">
                                     } else {
-                                        <div class="flex aspect-[2/3] items-center justify-center text-xs text-zinc-500">"No poster"</div>
+                                        <div class="flex aspect-[2/3] items-center justify-center text-xs text-zinc-500">
+                                            (t!(media_no_poster))
+                                        </div>
                                     }
                                 </div>
 
                                 <div class="flex flex-1 flex-col justify-between space-y-4">
                                     <div class="space-y-2.5">
                                         <div class="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-                                            <span class="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-200">"Movie"</span>
+                                            <span class="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-200">
+                                                (t!(media_movie))
+                                            </span>
                                             if let Some(ref st) = current_status {
                                                 status_badge(status: st)
+                                            }
+                                            if let Some(ref ol) = orig_lang_badge {
+                                                <span class="rounded-md border border-zinc-700/80 bg-zinc-950/70 px-2 py-0.5 text-[11px] font-medium text-zinc-200">
+                                                    (ol)
+                                                </span>
                                             }
                                             if let Some(y) = year {
                                                 <span class="font-mono tabular-nums text-zinc-300">(y)</span>
                                             }
                                             if let Some(rt) = runtime {
                                                 <span class="text-zinc-600">"·"</span>
-                                                <span class="font-mono tabular-nums">(rt) " min"</span>
+                                                <span class="font-mono tabular-nums">(t!(media_minutes, count: rt))</span>
                                             }
                                             if movie.vote_average > 0.0 {
                                                 <span class="text-zinc-600">"·"</span>
@@ -153,16 +223,27 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
                                         <p class="max-w-3xl text-sm leading-relaxed text-zinc-300">
                                             if movie.overview.is_empty() {
-                                                "No synopsis available."
+                                                (t!(media_no_synopsis))
                                             } else {
                                                 (&movie.overview)
                                             }
                                         </p>
 
+                                        <div class="flex flex-wrap items-center gap-2 text-xs">
+                                            <span class="rounded-md border border-zinc-800 bg-zinc-950/75 px-2.5 py-1 text-zinc-300">
+                                                (&audio_badge_text)
+                                            </span>
+                                            if !current_override.is_empty() {
+                                                <span class="rounded-md bg-amber-500/12 px-2 py-1 text-[11px] font-medium text-amber-300">
+                                                    (t!(lang_source_override))
+                                                </span>
+                                            }
+                                        </div>
+
                                         if let Some(ref lm) = local_movie {
                                             if let Some(ref path) = lm.file_path {
                                                 <div class="inline-block rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-1.5 font-mono text-xs text-emerald-300">
-                                                    "Library · " (path)
+                                                    (t!(library_path_prefix)) " · " (path)
                                                 </div>
                                             }
                                         }
@@ -178,7 +259,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                 <input
                                                     type="text"
                                                     name="note"
-                                                    placeholder="Optional note (e.g. 4K preferred)"
+                                                    placeholder=(&note_placeholder)
                                                     class="h-9 rounded-lg border border-zinc-800 bg-zinc-950/80 px-3 text-sm text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-zinc-600"
                                                 >
                                                 <button
@@ -186,9 +267,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                     class="h-9 rounded-lg bg-zinc-100 px-4 text-sm font-medium text-zinc-950 transition hover:bg-white"
                                                 >
                                                     if user.can_auto_approve_movies() {
-                                                        "Request & Auto-Grab"
+                                                        (t!(movie_request_auto))
                                                     } else {
-                                                        "Request Movie"
+                                                        (t!(movie_request_submit))
                                                     }
                                                 </button>
                                             </form>
@@ -200,7 +281,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                 @click=$(|_e| search_open.set(!search_open.get()))
                                                 class="h-9 rounded-lg border border-zinc-800 bg-zinc-900/90 px-3.5 text-sm font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
                                             >
-                                                $(if search_open.get() { "Hide Releases" } else { "Search Prowlarr" })
+                                                $(if search_open.get() { hide_releases_label } else { search_prowlarr_label })
                                             </button>
                                         }
 
@@ -220,6 +301,13 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         </section>
 
                         if user.is_admin() {
+                            language_override_panel(
+                                action: &lang_action,
+                                original_language: orig_lang_code.as_deref(),
+                                current_override: &current_override,
+                                effective: &effective_lang,
+                            )
+
                             movie_releases_shard(tmdb_id: id, active: $(search_open.get()))
                         }
                     </div>
@@ -227,6 +315,78 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             }
         )
     })
+}
+
+#[route(POST "./language")]
+pub async fn update_language(
+    cx: &Cx,
+    Form(form): Form<LanguageOverrideForm>,
+) -> Result<SeeOther> {
+    let _admin = require_admin(cx).await?;
+    let id = *tmdb_id(cx)?;
+    let state: &AppState = context(cx);
+    let base = href!(page, tmdb_id: id).resolve(cx);
+
+    let movie = match media::find_movie_by_tmdb(&state.db, id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?
+    {
+        Some(m) => m,
+        None => {
+            let details = state
+                .tmdb
+                .movie_details(id)
+                .await
+                .map_err(topcoat::Error::from_anyhow)?;
+            media::upsert_movie(
+                &state.db,
+                &UpsertMovie {
+                    tmdb_id: details.id,
+                    imdb_id: details.imdb_id(),
+                    title: details.title.clone(),
+                    original_title: details.original_title.clone(),
+                    original_language: details.original_language.clone(),
+                    overview: details.overview.clone(),
+                    release_date: details.release_date.clone(),
+                    year: details.year(),
+                    poster_path: details.poster_path.clone(),
+                    backdrop_path: details.backdrop_path.clone(),
+                    runtime_minutes: details.runtime,
+                },
+            )
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+        }
+    };
+
+    let (override_cfg, msg) = if form.mode == "reset" {
+        (
+            MediaLanguageOverride::default(),
+            t!(lang_override_reset).resolve(cx).into_owned(),
+        )
+    } else {
+        let raw_langs = vec![form.lang_1, form.lang_2, form.lang_3];
+        let normalized = normalize_language_list(&raw_langs);
+        let preferred = if normalized.is_empty() {
+            None
+        } else {
+            Some(normalized)
+        };
+        (
+            MediaLanguageOverride {
+                preferred,
+                prefer_dual_audio: parse_tri_bool(&form.prefer_dual_audio),
+                strict: parse_tri_bool(&form.strict_languages),
+            },
+            t!(lang_override_saved).resolve(cx).into_owned(),
+        )
+    };
+
+    media::update_movie_language_override(&state.db, movie.id, &override_cfg)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
+
+    Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
 }
 
 #[route(POST "./request")]
@@ -245,12 +405,15 @@ pub async fn request_movie(cx: &Cx, Form(form): Form<RequestMovieForm>) -> Resul
     match requests::request_movie(state, &user, id, note).await {
         Ok(req) => {
             let text = match req.status.as_str() {
-                "downloading" => "Request auto-approved and sent to qBittorrent!",
-                "approved" => "Request auto-approved. You can grab a release manually from Prowlarr.",
-                "available" => "Movie is already available in your library.",
-                _ => "Movie request submitted and is awaiting admin approval.",
+                "downloading" => t!(movie_req_downloading).resolve(cx).into_owned(),
+                "approved" => t!(movie_req_approved).resolve(cx).into_owned(),
+                "available" => t!(movie_req_available).resolve(cx).into_owned(),
+                _ => t!(movie_req_pending).resolve(cx).into_owned(),
             };
-            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(text))))
+            Ok(see_other(format!(
+                "{base}?msg={}",
+                urlencoding::encode(&text)
+            )))
         }
         Err(err) => Ok(see_other(format!(
             "{base}?err={}",
@@ -285,6 +448,7 @@ pub async fn grab_movie(cx: &Cx, Form(form): Form<GrabMovieForm>) -> Result<SeeO
                     imdb_id: details.imdb_id(),
                     title: details.title.clone(),
                     original_title: details.original_title.clone(),
+                    original_language: details.original_language.clone(),
                     overview: details.overview.clone(),
                     release_date: details.release_date.clone(),
                     year: details.year(),
@@ -324,10 +488,10 @@ pub async fn grab_movie(cx: &Cx, Form(form): Form<GrabMovieForm>) -> Result<SeeO
     )
     .await
     {
-        Ok(dl) => Ok(see_other(format!(
-            "{base}?msg={}",
-            urlencoding::encode(&format!("Sent '{}' to qBittorrent", dl.title))
-        ))),
+        Ok(dl) => {
+            let msg = t!(grab_sent, title: dl.title.as_str()).resolve(cx).into_owned();
+            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+        }
         Err(err) => Ok(see_other(format!(
             "{base}?err={}",
             urlencoding::encode(&err.to_string())
@@ -343,18 +507,35 @@ async fn movie_releases_shard(cx: &Cx, tmdb_id: i64, active: bool) -> Result<imp
         None
     } else {
         let state: &AppState = context(cx);
+        let local_override = media::find_movie_by_tmdb(&state.db, tmdb_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|m| m.language_override())
+            .unwrap_or_default();
+        let lang_pref = local_override.resolve(&state.config.media.languages);
+
         match state.tmdb.movie_details(tmdb_id).await {
             Ok(details) => Some(
                 requests::search_movie_releases(
                     state,
                     &details.title,
+                    details.original_title.as_deref(),
                     details.year(),
                     details.imdb_id().as_deref(),
+                    details.original_language.as_deref(),
+                    &lang_pref,
                 )
                 .await
-                .map_err(|e| format!("Prowlarr search failed: {e:#}")),
+                .map_err(|e| {
+                    let msg = format!("{e:#}");
+                    t!(releases_prowlarr_error, error: msg.as_str()).resolve(cx).into_owned()
+                }),
             ),
-            Err(err) => Some(Err(format!("TMDB lookup failed: {err}"))),
+            Err(err) => {
+                let msg = err.to_string();
+                Some(Err(t!(releases_tmdb_error, error: msg.as_str()).resolve(cx).into_owned()))
+            }
         }
     };
 
@@ -362,8 +543,12 @@ async fn movie_releases_shard(cx: &Cx, tmdb_id: i64, active: bool) -> Result<imp
         if let Some(res) = releases {
             <section class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5">
                 <div class="border-b border-zinc-800/80 pb-3">
-                    <h2 class="text-base font-semibold tracking-tight text-zinc-100">"Prowlarr Releases"</h2>
-                    <p class="mt-0.5 text-xs text-zinc-400">"Torrent results ranked by your config.toml scoring rules and seeders."</p>
+                    <h2 class="text-base font-semibold tracking-tight text-zinc-100">
+                        (t!(releases_title))
+                    </h2>
+                    <p class="mt-0.5 text-xs text-zinc-400">
+                        (t!(releases_subtitle))
+                    </p>
                 </div>
 
                 match res {
@@ -371,19 +556,19 @@ async fn movie_releases_shard(cx: &Cx, tmdb_id: i64, active: bool) -> Result<imp
                         alert_box(kind: "error", message: &err)
                     }
                     Ok(_list) if _list.is_empty() => {
-                        <p class="py-3 text-sm text-zinc-400">"No torrent releases found on Prowlarr."</p>
+                        <p class="py-3 text-sm text-zinc-400">(t!(releases_none))</p>
                     }
                     Ok(list) => {
                         <div class="overflow-x-auto">
                             <table class="w-full text-left text-sm">
                                 <thead class="border-b border-zinc-800 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
                                     <tr>
-                                        <th class="py-2.5 pr-4">"Release"</th>
-                                        <th class="px-3 py-2.5">"Indexer"</th>
-                                        <th class="px-3 py-2.5">"Size"</th>
-                                        <th class="px-3 py-2.5">"Seeds"</th>
-                                        <th class="px-3 py-2.5">"Score"</th>
-                                        <th class="py-2.5 pl-3 text-right">"Action"</th>
+                                        <th class="py-2.5 pr-4">(t!(releases_col_release))</th>
+                                        <th class="px-3 py-2.5">(t!(releases_col_indexer))</th>
+                                        <th class="px-3 py-2.5">(t!(releases_col_size))</th>
+                                        <th class="px-3 py-2.5">(t!(releases_col_seeds))</th>
+                                        <th class="px-3 py-2.5">(t!(releases_col_score))</th>
+                                        <th class="py-2.5 pl-3 text-right">(t!(releases_col_action))</th>
                                     </tr>
                                 </thead>
                                 <tbody class="divide-y divide-zinc-800/60">
@@ -401,8 +586,9 @@ async fn movie_releases_shard(cx: &Cx, tmdb_id: i64, active: bool) -> Result<imp
                                                     if let Some(ref codec) = scored.meta.codec {
                                                         <span class="rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-zinc-400">(codec)</span>
                                                     }
+                                                    detected_audio_badges(audio: &scored.meta.audio)
                                                     if scored.rejected {
-                                                        <span class="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300">"Rejected"</span>
+                                                        <span class="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300">(t!(releases_rejected))</span>
                                                     }
                                                 </div>
                                             </td>
@@ -422,7 +608,7 @@ async fn movie_releases_shard(cx: &Cx, tmdb_id: i64, active: bool) -> Result<imp
                                                             type="submit"
                                                             class="rounded-md bg-zinc-100 px-3 py-1 text-xs font-medium text-zinc-950 transition hover:bg-white"
                                                         >
-                                                            "Grab"
+                                                            (t!(releases_grab))
                                                         </button>
                                                     </form>
                                                 }

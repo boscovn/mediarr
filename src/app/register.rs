@@ -7,8 +7,9 @@ use topcoat::router::error::{SeeOther, see_other};
 use topcoat::router::{href, page, query_params, route};
 use topcoat::view::{View, view};
 
-use crate::components::alert_box;
+use crate::components::{alert_box, locale_switcher};
 use crate::db::users;
+use crate::i18n::t;
 use crate::services::auth::{current_user, register_user, start_user_session};
 use crate::state::AppState;
 
@@ -24,7 +25,7 @@ pub struct RegisterForm {
     pub password: String,
 }
 
-#[page(with(Metadata::new().title("Register — Mediarr")))]
+#[page(with(Metadata::new().title(t!(title_register))))]
 pub async fn page(cx: &Cx) -> Result<impl View> {
     if current_user(cx).await?.is_some() {
         return Err(see_other(href!(crate::app::discover).resolve(cx)).into());
@@ -37,22 +38,27 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let error = query_params::<RegisterQuery>(cx)
         .ok()
         .and_then(|q| q.error.clone());
+    let disabled_msg = t!(register_disabled).resolve(cx).into_owned();
 
     Ok(view! {
         <div class="flex min-h-screen items-center justify-center bg-zinc-950 px-4 py-12">
             <div class="w-full max-w-sm space-y-6 rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-8">
+                <div class="flex justify-end">
+                    locale_switcher()
+                </div>
+
                 <div class="space-y-1.5 text-center">
                     <div class="mx-auto mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-zinc-100 text-sm font-semibold text-zinc-950">
                         "M"
                     </div>
                     <h1 class="text-xl font-semibold tracking-tight text-zinc-50">
-                        if user_count == 0 { "Create Admin Account" } else { "Create Account" }
+                        if user_count == 0 { (t!(register_title_admin)) } else { (t!(register_title_user)) }
                     </h1>
                     <p class="text-sm text-zinc-400">
                         if user_count == 0 {
-                            "The first registered user automatically becomes an Administrator."
+                            (t!(register_subtitle_admin))
                         } else {
-                            "Join Mediarr to request movies and series."
+                            (t!(register_subtitle_user))
                         }
                     </p>
                 </div>
@@ -64,13 +70,13 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 if !allowed {
                     alert_box(
                         kind: "warning",
-                        message: "Public registration is disabled in config.toml. Ask an administrator or sign in with OIDC.",
+                        message: &disabled_msg,
                     )
                 } else {
                     <form method="POST" action=(href!(submit)) class="space-y-4">
                         <div>
                             <label class="block text-xs font-medium text-zinc-400">
-                                "Email"
+                                (t!(register_email))
                             </label>
                             <input
                                 type="email"
@@ -81,7 +87,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         </div>
                         <div>
                             <label class="block text-xs font-medium text-zinc-400">
-                                "Username"
+                                (t!(register_username))
                             </label>
                             <input
                                 type="text"
@@ -92,7 +98,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         </div>
                         <div>
                             <label class="block text-xs font-medium text-zinc-400">
-                                "Password (min 8 chars)"
+                                (t!(register_password))
                             </label>
                             <input
                                 type="password"
@@ -105,15 +111,15 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             type="submit"
                             class="h-10 w-full rounded-lg bg-zinc-100 px-4 text-sm font-medium text-zinc-950 transition hover:bg-white"
                         >
-                            "Create Account"
+                            (t!(register_submit))
                         </button>
                     </form>
                 }
 
                 <p class="text-center text-xs text-zinc-400">
-                    "Already have an account? "
+                    (t!(register_have_account)) " "
                     <a href=(href!(crate::app::login::page)) class="font-medium text-zinc-100 hover:underline">
-                        "Sign In"
+                        (t!(login_submit))
                     </a>
                 </p>
             </div>

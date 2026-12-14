@@ -8,8 +8,10 @@ use crate::db::media::{self, UpsertEpisode, UpsertMovie, UpsertSeason, UpsertTvS
 use crate::db::requests::{self, EpisodeRef, MediaRequest};
 use crate::db::users::User;
 use crate::integrations::prowlarr::TorrentPayload;
+use crate::services::languages::LanguagePreference;
 use crate::services::scorer::{
-    ReleaseTarget, ScoredRelease, pick_best_release, score_releases_for_target_with_title,
+    ReleaseScoringContext, ReleaseTarget, ScoredRelease, pick_best_release,
+    score_releases_with_context,
 };
 use crate::state::AppState;
 
@@ -42,6 +44,7 @@ pub async fn request_movie(
             imdb_id: details.imdb_id(),
             title: details.title.clone(),
             original_title: details.original_title.clone(),
+            original_language: details.original_language.clone(),
             overview: details.overview.clone(),
             release_date: details.release_date.clone(),
             year: details.year(),
@@ -81,7 +84,9 @@ pub async fn request_movie(
         }
     }
 
-    Ok(requests::find_by_id(&state.db, req.id).await?.unwrap_or(req))
+    Ok(requests::find_by_id(&state.db, req.id)
+        .await?
+        .unwrap_or(req))
 }
 
 pub async fn request_tv(
@@ -146,6 +151,8 @@ pub async fn request_tv_selection(
             tmdb_id: details.id,
             imdb_id: details.imdb_id(),
             title: details.name.clone(),
+            original_name: details.original_name.clone(),
+            original_language: details.original_language.clone(),
             overview: details.overview.clone(),
             first_air_date: details.first_air_date.clone(),
             year: details.year(),
@@ -250,7 +257,9 @@ pub async fn request_tv_selection(
         }
     }
 
-    Ok(requests::find_by_id(&state.db, req.id).await?.unwrap_or(req))
+    Ok(requests::find_by_id(&state.db, req.id)
+        .await?
+        .unwrap_or(req))
 }
 
 pub async fn approve_request(
@@ -398,24 +407,43 @@ pub async fn cancel_request(state: &AppState, user: &User, request_id: i64) -> a
 pub async fn search_movie_releases(
     state: &AppState,
     title: &str,
+    original_title: Option<&str>,
     year: Option<i32>,
     imdb_id: Option<&str>,
+    original_language: Option<&str>,
+    language_preference: &LanguagePreference,
 ) -> anyhow::Result<Vec<ScoredRelease>> {
     let raw = state.prowlarr.search_movie(title, year, imdb_id).await?;
-    Ok(score_releases_for_target_with_title(
+    let mut accepted_titles = vec![title];
+    if let Some(orig) = original_title
+        && !orig.trim().is_empty()
+        && !orig.eq_ignore_ascii_case(title)
+    {
+        accepted_titles.push(orig);
+    }
+    let ctx = ReleaseScoringContext {
+        accepted_titles,
+        original_language,
+        language_preference: Some(language_preference),
+    };
+    Ok(score_releases_with_context(
         raw,
         &state.config.indexers,
         ReleaseTarget::Movie,
-        Some(title),
+        &ctx,
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn search_tv_releases(
     state: &AppState,
     title: &str,
+    original_name: Option<&str>,
     season: i32,
     episode: Option<i32>,
     imdb_id: Option<&str>,
+    original_language: Option<&str>,
+    language_preference: &LanguagePreference,
 ) -> anyhow::Result<Vec<ScoredRelease>> {
     let (raw, target) = match episode {
         Some(ep) => (
@@ -436,11 +464,23 @@ pub async fn search_tv_releases(
             ReleaseTarget::TvSeason(season),
         ),
     };
-    Ok(score_releases_for_target_with_title(
+    let mut accepted_titles = vec![title];
+    if let Some(orig) = original_name
+        && !orig.trim().is_empty()
+        && !orig.eq_ignore_ascii_case(title)
+    {
+        accepted_titles.push(orig);
+    }
+    let ctx = ReleaseScoringContext {
+        accepted_titles,
+        original_language,
+        language_preference: Some(language_preference),
+    };
+    Ok(score_releases_with_context(
         raw,
         &state.config.indexers,
         target,
-        Some(title),
+        &ctx,
     ))
 }
 
@@ -453,8 +493,19 @@ pub async fn auto_grab_movie(
         return Ok(None);
     }
 
-    let scored =
-        search_movie_releases(state, &movie.title, movie.year, movie.imdb_id.as_deref()).await?;
+    let lang_pref = movie
+        .language_override()
+        .resolve(&state.config.media.languages);
+    let scored = search_movie_releases(
+        state,
+        &movie.title,
+        movie.original_title.as_deref(),
+        movie.year,
+        movie.imdb_id.as_deref(),
+        movie.original_language.as_deref(),
+        &lang_pref,
+    )
+    .await?;
     let Some(best) = pick_best_release(&scored) else {
         return Ok(None);
     };
@@ -496,10 +547,23 @@ pub async fn auto_grab_tv_selection(
 
     let mut grabbed = 0usize;
 
+    let lang_pref = show
+        .language_override()
+        .resolve(&state.config.media.languages);
+
     // 1. Whole-season grabs (prefer season packs; fall back to individual wanted episodes)
     for &season in season_numbers {
-        let scored =
-            search_tv_releases(state, &show.title, season, None, show.imdb_id.as_deref()).await?;
+        let scored = search_tv_releases(
+            state,
+            &show.title,
+            show.original_name.as_deref(),
+            season,
+            None,
+            show.imdb_id.as_deref(),
+            show.original_language.as_deref(),
+            &lang_pref,
+        )
+        .await?;
         if let Some(best) = scored.iter().find(|r| {
             !r.rejected
                 && r.meta.is_season_pack
@@ -566,14 +630,21 @@ pub async fn auto_grab_tv_episodes(
         return Ok(0);
     }
 
+    let lang_pref = show
+        .language_override()
+        .resolve(&state.config.media.languages);
+
     let mut grabbed = 0usize;
     for ep in episodes {
         let scored = search_tv_releases(
             state,
             &show.title,
+            show.original_name.as_deref(),
             ep.season,
             Some(ep.episode),
             show.imdb_id.as_deref(),
+            show.original_language.as_deref(),
+            &lang_pref,
         )
         .await?;
         // For single-episode auto-grab, prefer an exact episode release (not a full season pack)

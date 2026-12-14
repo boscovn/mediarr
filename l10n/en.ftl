@@ -1,0 +1,268 @@
+# Mediarr — English (en)
+
+# Page titles
+title_app = Mediarr
+title_discover = Discover — Mediarr
+title_movies = Movies — Mediarr
+title_movie = Movie — Mediarr
+title_tv = TV Shows — Mediarr
+title_series = Series — Mediarr
+title_library = Library — Mediarr
+title_requests = Requests — Mediarr
+title_activity = Activity — Mediarr
+title_login = Sign In — Mediarr
+title_register = Register — Mediarr
+title_admin_users = Users — Mediarr Admin
+title_admin_status = System & Config — Mediarr Admin
+
+# Navigation & shell
+nav_discover = Discover
+nav_movies = Movies
+nav_tv = TV Shows
+nav_library = Library
+nav_requests = Requests
+nav_activity = Activity
+nav_admin = Admin
+nav_users = Users
+nav_system = System
+role_admin = Admin
+role_member = Member
+action_sign_out = Sign out
+search_placeholder = Search movies and series...
+ui_language_label = Language
+
+# Status badges
+status_available = Available
+status_partial = Partial
+status_downloading = Downloading
+status_completed = Completed
+status_approved = Approved
+status_requested = Requested
+status_declined = Declined
+status_failed = Failed
+status_unmonitored = Unmonitored
+
+# Common media terms
+media_movie = Movie
+media_series = Series
+media_no_poster = No poster
+media_no_synopsis = No synopsis available.
+media_back_discover = Back to Discover
+media_browse_discover = Browse Discover
+media_all = All
+media_pending = Pending
+media_minutes = { $count } min
+media_seasons_count = { $count } season(s)
+media_episodes_count = { $count } episodes
+media_season_n = Season { $number }
+media_episode_n = Episode { $number }
+
+# Discover & search
+discover_featured = Featured
+discover_view_details = View Details
+discover_trending_movies = Trending Movies
+discover_trending_tv = Trending Series
+discover_this_week = This week
+discover_tmdb_missing = TMDB API key is not set. Add your key under [metadata.tmdb] in config.toml to enable discovery.
+search_tmdb_missing = Configure [metadata.tmdb].api_key in config.toml to search.
+search_results_for = Search results for “{ $query }”
+search_clear = Clear
+search_no_results = No movies or series matched your query.
+
+# Auth (Login & Register)
+login_subtitle = Sign in to your media library
+login_signed_out = You have been signed out.
+login_first_time = First-time setup: no users exist yet. Create the initial Administrator account below.
+login_continue_with = Continue with { $provider }
+login_or = or
+login_identifier = Email or username
+login_password = Password
+login_submit = Sign In
+login_need_account = Need an account?
+login_create_admin = Create Admin Account
+login_register = Register
+login_local_disabled = Local password login is disabled; sign in with OIDC instead
+login_invalid_credentials = Invalid email/username or password
+
+register_title_admin = Create Admin Account
+register_title_user = Create Account
+register_subtitle_admin = The first registered user automatically becomes an Administrator.
+register_subtitle_user = Join Mediarr to request movies and series.
+register_disabled = Public registration is disabled in config.toml. Ask an administrator or sign in with OIDC.
+register_email = Email
+register_username = Username
+register_password = Password (min 8 chars)
+register_submit = Create Account
+register_have_account = Already have an account?
+
+# Movies & TV index / Library
+movies_subtitle = Tracked movies across your configured library folder.
+movies_empty_all = No movies tracked yet. Request a movie from Discover to get started.
+movies_empty_filtered = No movies match this status filter.
+tv_subtitle = Tracked series across your configured library folder.
+tv_empty_all = No TV shows tracked yet. Request a series from Discover to get started.
+tv_empty_filtered = No TV shows match this status filter.
+library_subtitle = Tracked movies and series across your configured library folders.
+library_scan_button = Scan Libraries
+library_scan_local_button = Scan Local Libraries
+library_series_empty = No series tracked yet.
+library_scan_done = Library scan complete: { $movies } movie(s) and { $episodes } episode(s) matched.
+
+# Movie & TV detail
+movie_load_error = Failed to load movie from TMDB: { $error }
+tv_load_error = Failed to load series from TMDB: { $error }
+season_load_error = Failed to load Season { $season } episodes from TMDB: { $error }
+library_path_prefix = Library
+movie_note_placeholder = Optional note (e.g. 4K preferred)
+movie_request_auto = Request & Auto-Grab
+movie_request_submit = Request Movie
+movie_hide_releases = Hide Releases
+movie_search_prowlarr = Search Prowlarr
+movie_req_downloading = Request auto-approved and sent to qBittorrent!
+movie_req_approved = Request auto-approved. You can grab a release manually from Prowlarr.
+movie_req_available = Movie is already available in your library.
+movie_req_pending = Movie request submitted and is awaiting admin approval.
+
+tv_request_seasons_title = Request Seasons
+tv_request_seasons_hint = Request whole seasons below, or select individual episodes in the episode list.
+tv_note_placeholder = Optional note...
+tv_episodes_note_placeholder = Optional note for selected episodes...
+tv_all_seasons_available = All Seasons Available
+tv_request_seasons_auto = Request Seasons & Auto-Grab
+tv_request_seasons_submit = Request Selected Seasons
+tv_episodes_heading = Episodes
+tv_search_whole_season = Search Whole Season ({ $code })
+tv_search_episode = Search { $code }
+tv_request_episodes_auto = Request Episodes & Auto-Grab
+tv_request_episodes_submit = Request Selected Episodes
+tv_select_required = Please select at least one season or episode to request
+tv_req_downloading = TV request auto-approved and sent to qBittorrent!
+tv_req_approved = TV request auto-approved. Grab releases manually below if needed.
+tv_req_pending = TV request submitted and is awaiting admin approval.
+grab_sent = Sent '{ $title }' to qBittorrent
+
+# Prowlarr releases table
+releases_title = Prowlarr Releases
+releases_subtitle = Torrent results ranked by your config.toml scoring rules, language preferences, and seeders.
+releases_none = No torrent releases found on Prowlarr.
+releases_none_query = No torrent releases found on Prowlarr for this query.
+releases_col_release = Release
+releases_col_indexer = Indexer
+releases_col_size = Size
+releases_col_seeds = Seeds
+releases_col_score = Score
+releases_col_action = Action
+releases_grab = Grab
+releases_rejected = Rejected
+releases_multi_season = Multi-Season
+releases_season_pack = Season Pack
+releases_episode_target = { $code } · Episode
+releases_season_target = Season { $season } · Full Season
+releases_prowlarr_error = Prowlarr search failed: { $error }
+releases_tmdb_error = TMDB lookup failed: { $error }
+
+# Media audio & dub languages
+lang_original_badge = Original: { $lang }
+lang_audio_label = Audio: { $summary }
+lang_source_global = Global default
+lang_source_override = Custom override
+lang_dual_badge = Dual/Multi
+lang_strict_badge = Strict
+lang_panel_title = Audio & Dub Language Override
+lang_panel_hint = Customize preferred audio/dub priority for this title. “Original language” automatically resolves to the title's TMDB original language.
+lang_priority_1 = 1st Priority
+lang_priority_2 = 2nd Priority
+lang_priority_3 = 3rd Priority
+lang_none_option = None
+lang_dual_option = Dual / Multi Audio Bonus
+lang_strict_option = Strict Language Mode
+lang_inherit_default = Inherit global default
+lang_enabled = Enabled
+lang_disabled = Disabled
+lang_strict_on = Strict (require match)
+lang_strict_off = Allow original fallback
+lang_save_override = Save Override
+lang_reset_default = Reset to Default
+lang_override_saved = Audio language override saved.
+lang_override_reset = Audio language override reset to global default.
+lang_tag_dual = DUAL
+lang_tag_multi = MULTI
+lang_tag_vose = VOSE
+
+# Requests page
+requests_subtitle_admin = Review, approve, or auto-grab movie and series requests.
+requests_subtitle_user = Track the status of your movie and series requests.
+requests_empty = No requests match this filter yet.
+requests_by = Requested by
+requests_seasons_prefix = Seasons:
+requests_episodes_prefix = Episodes:
+requests_reviewed_by = Reviewed by { $reviewer }
+requests_approve_grab = Approve & Grab
+requests_retry_grab = Retry Auto-Grab
+requests_approve = Approve
+requests_decline = Decline
+requests_delete = Delete
+requests_msg_approved = Request approved
+requests_msg_declined = Request declined
+requests_msg_removed = Request removed
+
+# Activity page
+activity_subtitle = qBittorrent transfer progress and automated post-download imports.
+activity_sync = Sync qBittorrent
+activity_empty = No downloads tracked yet.
+activity_pack = { $code } Pack
+activity_indexer = Indexer: { $name }
+activity_size = Size: { $size }
+activity_qbit = qBit: { $state }
+activity_import_now = Import Now
+activity_remove = Remove
+activity_msg_synced = Synced download status with qBittorrent
+activity_msg_not_found = Download not found
+activity_msg_imported = Imported { $count } file(s)
+activity_msg_removed = Download entry removed
+
+# Admin Users
+admin_users_subtitle = Manage user accounts, roles, and per-media auto-approve permissions.
+admin_users_create_heading = Create User
+admin_users_add = Add User
+admin_users_col_user = User
+admin_users_col_permissions = Permissions
+admin_users_col_actions = Actions
+admin_users_role_user = User
+admin_users_auto_movies = Auto-approve Movies
+admin_users_auto_tv = Auto-approve Series
+admin_users_save = Save
+admin_users_you = You
+admin_users_created = Created user '{ $username }'
+admin_users_updated = User permissions updated
+admin_users_cannot_delete_self = You cannot delete your own account
+admin_users_deleted = User deleted
+
+# Admin System
+admin_status_subtitle = Integration health and read-only configuration loaded from config.toml (secrets redacted).
+admin_status_tmdb = TMDB Metadata
+admin_status_prowlarr = Prowlarr (Torrents)
+admin_status_qbit = qBittorrent Web
+admin_status_oidc = OIDC Auth
+admin_status_healthy = Healthy
+admin_status_offline = Offline
+admin_status_movies_ratio = Movies (Avail / Total)
+admin_status_series_episodes = Series / Episodes
+admin_status_pending_active = Pending / Active DLs
+admin_status_config_heading = Active config.toml Settings
+admin_status_server_addr = Server Address
+admin_status_auth_mode = Authentication Mode
+admin_status_oidc_redirect = OIDC Callback Redirect URI
+admin_status_sqlite = SQLite Database
+admin_status_movies_dir = Movies Directory
+admin_status_tv_dir = TV Directory
+admin_status_import_mode = Import Mode
+admin_status_prowlarr_url = Prowlarr URL (Torrents only)
+admin_status_qbit_url = qBittorrent URL
+admin_status_scoring_rules = Scoring Rules Loaded
+admin_status_rules_count = { $count } rules
+admin_status_audio_languages = Default Audio Languages
+admin_status_auth_local_oidc = Local + OIDC ({ $provider })
+admin_status_auth_oidc_only = OIDC Only ({ $provider })
+admin_status_auth_local = Local Accounts
+admin_status_auth_none = None

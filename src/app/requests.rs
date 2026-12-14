@@ -9,6 +9,7 @@ use topcoat::view::{View, class, view};
 
 use crate::components::{alert_box, app_shell, status_badge};
 use crate::db::requests as db_requests;
+use crate::i18n::t;
 use crate::services::auth::{require_admin, require_user};
 use crate::services::requests;
 use crate::state::AppState;
@@ -39,7 +40,7 @@ pub struct CancelForm {
     pub request_id: i64,
 }
 
-#[page(with(Metadata::new().title("Requests — Mediarr")))]
+#[page(with(Metadata::new().title(t!(title_requests))))]
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let state: &AppState = context(cx);
@@ -65,13 +66,13 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     .map_err(topcoat::Error::from_anyhow)?;
 
     let tabs = [
-        ("all", "All"),
-        ("pending", "Pending"),
-        ("approved", "Approved"),
-        ("downloading", "Downloading"),
-        ("partially_available", "Partial"),
-        ("available", "Available"),
-        ("declined", "Declined"),
+        ("all", t!(media_all).resolve(cx).into_owned()),
+        ("pending", t!(media_pending).resolve(cx).into_owned()),
+        ("approved", t!(status_approved).resolve(cx).into_owned()),
+        ("downloading", t!(status_downloading).resolve(cx).into_owned()),
+        ("partially_available", t!(status_partial).resolve(cx).into_owned()),
+        ("available", t!(status_available).resolve(cx).into_owned()),
+        ("declined", t!(status_declined).resolve(cx).into_owned()),
     ];
 
     Ok(view! {
@@ -80,12 +81,12 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             active: "requests",
             <div class="space-y-6">
                 <div>
-                    <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">"Requests"</h1>
+                    <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">(t!(nav_requests))</h1>
                     <p class="mt-1 text-sm text-zinc-400">
                         if user.is_admin() {
-                            "Review, approve, or auto-grab movie and series requests."
+                            (t!(requests_subtitle_admin))
                         } else {
-                            "Track the status of your movie and series requests."
+                            (t!(requests_subtitle_user))
                         }
                     </p>
                 </div>
@@ -119,9 +120,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
                 if list.is_empty() {
                     <div class="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-12 text-center">
-                        <p class="text-sm text-zinc-400">"No requests match this filter yet."</p>
+                        <p class="text-sm text-zinc-400">(t!(requests_empty))</p>
                         <a href=(href!(crate::app::discover)) class="mt-2.5 inline-block text-sm font-medium text-zinc-200 hover:text-white">
-                            "Browse Discover →"
+                            (t!(media_browse_discover)) " →"
                         </a>
                     </div>
                 } else {
@@ -143,6 +144,14 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             };
                             let seasons = req.parsed_seasons();
                             let episodes = req.parsed_episodes();
+                            let media_label = if req.media_type == "movie" {
+                                t!(media_movie).resolve(cx).into_owned()
+                            } else {
+                                t!(media_series).resolve(cx).into_owned()
+                            };
+                            let reviewed_text = req.reviewer_username.as_deref().map(|rev| {
+                                t!(requests_reviewed_by, reviewer: rev).resolve(cx).into_owned()
+                            });
 
                             <div class="flex flex-col gap-4 p-4 transition hover:bg-zinc-900/70 sm:flex-row sm:items-center sm:justify-between">
                                 <div class="flex items-center gap-4">
@@ -160,27 +169,27 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                 <span class="font-mono text-xs tabular-nums text-zinc-500">(y)</span>
                                             }
                                             <span class="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-400">
-                                                (&req.media_type)
+                                                (&media_label)
                                             </span>
                                             status_badge(status: &req.status)
                                         </div>
 
                                         <div class="flex flex-wrap items-center gap-2.5 text-xs text-zinc-400">
-                                            <span>"Requested by " <strong class="font-medium text-zinc-200">(&req.requester_username)</strong></span>
+                                            <span>(t!(requests_by)) " " <strong class="font-medium text-zinc-200">(&req.requester_username)</strong></span>
                                             if !seasons.is_empty() {
                                                 <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
-                                                    "Seasons: "
+                                                    (t!(requests_seasons_prefix)) " "
                                                     (seasons.iter().map(|s| format!("S{s:02}")).collect::<Vec<_>>().join(", "))
                                                 </span>
                                             }
                                             if !episodes.is_empty() {
                                                 <span class="rounded bg-sky-500/10 px-1.5 py-0.5 font-mono text-[11px] text-sky-300">
-                                                    "Episodes: "
+                                                    (t!(requests_episodes_prefix)) " "
                                                     (episodes.iter().map(|e| e.code()).collect::<Vec<_>>().join(", "))
                                                 </span>
                                             }
-                                            if let Some(ref rev) = req.reviewer_username {
-                                                <span>"· Reviewed by " (rev)</span>
+                                            if let Some(ref rev_text) = reviewed_text {
+                                                <span>"· " (rev_text)</span>
                                             }
                                         </div>
 
@@ -202,9 +211,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                 class="rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 transition hover:bg-white"
                                             >
                                                 if req.status == "pending" {
-                                                    "Approve & Grab"
+                                                    (t!(requests_approve_grab))
                                                 } else {
-                                                    "Retry Auto-Grab"
+                                                    (t!(requests_retry_grab))
                                                 }
                                             </button>
                                         </form>
@@ -218,7 +227,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                 type="submit"
                                                 class="rounded-md border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800"
                                             >
-                                                "Approve"
+                                                (t!(requests_approve))
                                             </button>
                                         </form>
                                         <form method="POST" action=(href!(decline))>
@@ -227,7 +236,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                 type="submit"
                                                 class="rounded-md border border-rose-500/25 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20"
                                             >
-                                                "Decline"
+                                                (t!(requests_decline))
                                             </button>
                                         </form>
                                     }
@@ -239,7 +248,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                 type="submit"
                                                 class="rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-400 transition hover:border-rose-500/30 hover:text-rose-300"
                                             >
-                                                "Delete"
+                                                (t!(requests_delete))
                                             </button>
                                         </form>
                                     }
@@ -261,10 +270,10 @@ pub async fn approve(cx: &Cx, Form(form): Form<ApproveForm>) -> Result<SeeOther>
 
     match requests::approve_request(state, &admin, form.request_id, form.auto_search).await {
         Ok(Some(info)) => Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&info)))),
-        Ok(None) => Ok(see_other(format!(
-            "{base}?msg={}",
-            urlencoding::encode("Request approved")
-        ))),
+        Ok(None) => {
+            let msg = t!(requests_msg_approved).resolve(cx).into_owned();
+            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+        }
         Err(err) => Ok(see_other(format!(
             "{base}?err={}",
             urlencoding::encode(&err.to_string())
@@ -284,10 +293,10 @@ pub async fn decline(cx: &Cx, Form(form): Form<DeclineForm>) -> Result<SeeOther>
     };
 
     match requests::decline_request(state, &admin, form.request_id, note).await {
-        Ok(()) => Ok(see_other(format!(
-            "{base}?msg={}",
-            urlencoding::encode("Request declined")
-        ))),
+        Ok(()) => {
+            let msg = t!(requests_msg_declined).resolve(cx).into_owned();
+            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+        }
         Err(err) => Ok(see_other(format!(
             "{base}?err={}",
             urlencoding::encode(&err.to_string())
@@ -302,10 +311,10 @@ pub async fn cancel(cx: &Cx, Form(form): Form<CancelForm>) -> Result<SeeOther> {
     let base = href!(page).resolve(cx);
 
     match requests::cancel_request(state, &user, form.request_id).await {
-        Ok(()) => Ok(see_other(format!(
-            "{base}?msg={}",
-            urlencoding::encode("Request removed")
-        ))),
+        Ok(()) => {
+            let msg = t!(requests_msg_removed).resolve(cx).into_owned();
+            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+        }
         Err(err) => Ok(see_other(format!(
             "{base}?err={}",
             urlencoding::encode(&err.to_string())

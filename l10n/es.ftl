@@ -1,0 +1,268 @@
+# Mediarr — Español (es)
+
+# Page titles
+title_app = Mediarr
+title_discover = Explorar — Mediarr
+title_movies = Películas — Mediarr
+title_movie = Película — Mediarr
+title_tv = Series — Mediarr
+title_series = Serie — Mediarr
+title_library = Biblioteca — Mediarr
+title_requests = Solicitudes — Mediarr
+title_activity = Actividad — Mediarr
+title_login = Iniciar sesión — Mediarr
+title_register = Registrarse — Mediarr
+title_admin_users = Usuarios — Mediarr Admin
+title_admin_status = Sistema y configuración — Mediarr Admin
+
+# Navigation & shell
+nav_discover = Explorar
+nav_movies = Películas
+nav_tv = Series
+nav_library = Biblioteca
+nav_requests = Solicitudes
+nav_activity = Actividad
+nav_admin = Administración
+nav_users = Usuarios
+nav_system = Sistema
+role_admin = Administrador
+role_member = Miembro
+action_sign_out = Cerrar sesión
+search_placeholder = Buscar películas y series...
+ui_language_label = Idioma
+
+# Status badges
+status_available = Disponible
+status_partial = Parcial
+status_downloading = Descargando
+status_completed = Completado
+status_approved = Aprobado
+status_requested = Solicitado
+status_declined = Rechazado
+status_failed = Fallido
+status_unmonitored = Sin seguimiento
+
+# Common media terms
+media_movie = Película
+media_series = Serie
+media_no_poster = Sin póster
+media_no_synopsis = No hay sinopsis disponible.
+media_back_discover = Volver a Explorar
+media_browse_discover = Ir a Explorar
+media_all = Todo
+media_pending = Pendiente
+media_minutes = { $count } min
+media_seasons_count = { $count } temporada(s)
+media_episodes_count = { $count } episodios
+media_season_n = Temporada { $number }
+media_episode_n = Episodio { $number }
+
+# Discover & search
+discover_featured = Destacado
+discover_view_details = Ver detalles
+discover_trending_movies = Películas en tendencia
+discover_trending_tv = Series en tendencia
+discover_this_week = Esta semana
+discover_tmdb_missing = No se ha configurado la clave API de TMDB. Añade tu clave bajo [metadata.tmdb] en config.toml para activar Explorar.
+search_tmdb_missing = Configura [metadata.tmdb].api_key en config.toml para buscar.
+search_results_for = Resultados de búsqueda para «{ $query }»
+search_clear = Limpiar
+search_no_results = Ninguna película o serie coincide con tu búsqueda.
+
+# Auth (Login & Register)
+login_subtitle = Inicia sesión en tu biblioteca multimedia
+login_signed_out = Has cerrado sesión.
+login_first_time = Configuración inicial: todavía no existen usuarios. Crea la cuenta inicial de Administrador a continuación.
+login_continue_with = Continuar con { $provider }
+login_or = o
+login_identifier = Correo o nombre de usuario
+login_password = Contraseña
+login_submit = Iniciar sesión
+login_need_account = ¿Necesitas una cuenta?
+login_create_admin = Crear cuenta de administrador
+login_register = Registrarse
+login_local_disabled = El inicio de sesión con contraseña local está desactivado; inicia sesión con OIDC
+login_invalid_credentials = Correo/usuario o contraseña incorrectos
+
+register_title_admin = Crear cuenta de administrador
+register_title_user = Crear cuenta
+register_subtitle_admin = El primer usuario registrado se convierte automáticamente en Administrador.
+register_subtitle_user = Únete a Mediarr para solicitar películas y series.
+register_disabled = El registro público está desactivado en config.toml. Pide acceso a un administrador o inicia sesión con OIDC.
+register_email = Correo electrónico
+register_username = Nombre de usuario
+register_password = Contraseña (mín. 8 caracteres)
+register_submit = Crear cuenta
+register_have_account = ¿Ya tienes una cuenta?
+
+# Movies & TV index / Library
+movies_subtitle = Películas registradas en tu carpeta de biblioteca configurada.
+movies_empty_all = Aún no hay películas registradas. Solicita una desde Explorar para empezar.
+movies_empty_filtered = Ninguna película coincide con este filtro de estado.
+tv_subtitle = Series registradas en tu carpeta de biblioteca configurada.
+tv_empty_all = Aún no hay series registradas. Solicita una desde Explorar para empezar.
+tv_empty_filtered = Ninguna serie coincide con este filtro de estado.
+library_subtitle = Películas y series registradas en tus carpetas de biblioteca configuradas.
+library_scan_button = Escanear bibliotecas
+library_scan_local_button = Escanear bibliotecas locales
+library_series_empty = Aún no hay series registradas.
+library_scan_done = Escaneo completado: { $movies } película(s) y { $episodes } episodio(s) encontrados.
+
+# Movie & TV detail
+movie_load_error = No se pudo cargar la película desde TMDB: { $error }
+tv_load_error = No se pudo cargar la serie desde TMDB: { $error }
+season_load_error = No se pudieron cargar los episodios de la Temporada { $season } desde TMDB: { $error }
+library_path_prefix = Biblioteca
+movie_note_placeholder = Nota opcional (p. ej. 4K preferido)
+movie_request_auto = Solicitar y descargar
+movie_request_submit = Solicitar película
+movie_hide_releases = Ocultar lanzamientos
+movie_search_prowlarr = Buscar en Prowlarr
+movie_req_downloading = ¡Solicitud aprobada automáticamente y enviada a qBittorrent!
+movie_req_approved = Solicitud aprobada automáticamente. Puedes elegir un lanzamiento manualmente en Prowlarr.
+movie_req_available = La película ya está disponible en tu biblioteca.
+movie_req_pending = Solicitud de película enviada; esperando aprobación de un administrador.
+
+tv_request_seasons_title = Solicitar temporadas
+tv_request_seasons_hint = Solicita temporadas completas abajo o selecciona episodios individuales en la lista de episodios.
+tv_note_placeholder = Nota opcional...
+tv_episodes_note_placeholder = Nota opcional para los episodios seleccionados...
+tv_all_seasons_available = Todas las temporadas disponibles
+tv_request_seasons_auto = Solicitar temporadas y descargar
+tv_request_seasons_submit = Solicitar temporadas seleccionadas
+tv_episodes_heading = Episodios
+tv_search_whole_season = Buscar temporada completa ({ $code })
+tv_search_episode = Buscar { $code }
+tv_request_episodes_auto = Solicitar episodios y descargar
+tv_request_episodes_submit = Solicitar episodios seleccionados
+tv_select_required = Selecciona al menos una temporada o episodio para solicitar
+tv_req_downloading = ¡Solicitud de serie aprobada automáticamente y enviada a qBittorrent!
+tv_req_approved = Solicitud de serie aprobada automáticamente. Elige lanzamientos abajo si lo necesitas.
+tv_req_pending = Solicitud de serie enviada; esperando aprobación de un administrador.
+grab_sent = Enviado «{ $title }» a qBittorrent
+
+# Prowlarr releases table
+releases_title = Lanzamientos en Prowlarr
+releases_subtitle = Resultados torrent ordenados según tus reglas de config.toml, preferencias de idioma y semillas.
+releases_none = No se encontraron lanzamientos torrent en Prowlarr.
+releases_none_query = No se encontraron lanzamientos torrent en Prowlarr para esta consulta.
+releases_col_release = Lanzamiento
+releases_col_indexer = Indexador
+releases_col_size = Tamaño
+releases_col_seeds = Semillas
+releases_col_score = Puntuación
+releases_col_action = Acción
+releases_grab = Descargar
+releases_rejected = Rechazado
+releases_multi_season = Multitemporada
+releases_season_pack = Pack de temporada
+releases_episode_target = { $code } · Episodio
+releases_season_target = Temporada { $season } · Temporada completa
+releases_prowlarr_error = Error al buscar en Prowlarr: { $error }
+releases_tmdb_error = Error al consultar TMDB: { $error }
+
+# Media audio & dub languages
+lang_original_badge = Original: { $lang }
+lang_audio_label = Audio: { $summary }
+lang_source_global = Predeterminado global
+lang_source_override = Ajuste personalizado
+lang_dual_badge = Dual/Multi
+lang_strict_badge = Estricto
+lang_panel_title = Idioma de audio y doblaje
+lang_panel_hint = Personaliza la prioridad de audio y doblaje para este título. «Idioma original» se resuelve automáticamente al idioma original de TMDB.
+lang_priority_1 = 1.ª prioridad
+lang_priority_2 = 2.ª prioridad
+lang_priority_3 = 3.ª prioridad
+lang_none_option = Ninguno
+lang_dual_option = Priorizar audio Dual / Multi
+lang_strict_option = Modo estricto de idioma
+lang_inherit_default = Heredar valor global
+lang_enabled = Activado
+lang_disabled = Desactivado
+lang_strict_on = Estricto (exigir coincidencia)
+lang_strict_off = Permitir original como respaldo
+lang_save_override = Guardar ajuste
+lang_reset_default = Restablecer valor global
+lang_override_saved = Ajuste de idioma de audio guardado.
+lang_override_reset = Ajuste de idioma restablecido al valor global.
+lang_tag_dual = DUAL
+lang_tag_multi = MULTI
+lang_tag_vose = VOSE
+
+# Requests page
+requests_subtitle_admin = Revisa, aprueba o descarga automáticamente solicitudes de películas y series.
+requests_subtitle_user = Sigue el estado de tus solicitudes de películas y series.
+requests_empty = Ninguna solicitud coincide con este filtro todavía.
+requests_by = Solicitado por
+requests_seasons_prefix = Temporadas:
+requests_episodes_prefix = Episodios:
+requests_reviewed_by = Revisado por { $reviewer }
+requests_approve_grab = Aprobar y descargar
+requests_retry_grab = Reintentar descarga
+requests_approve = Aprobar
+requests_decline = Rechazar
+requests_delete = Eliminar
+requests_msg_approved = Solicitud aprobada
+requests_msg_declined = Solicitud rechazada
+requests_msg_removed = Solicitud eliminada
+
+# Activity page
+activity_subtitle = Progreso de descargas en qBittorrent e importaciones automáticas.
+activity_sync = Sincronizar qBittorrent
+activity_empty = Aún no hay descargas registradas.
+activity_pack = Pack { $code }
+activity_indexer = Indexador: { $name }
+activity_size = Tamaño: { $size }
+activity_qbit = qBit: { $state }
+activity_import_now = Importar ahora
+activity_remove = Quitar
+activity_msg_synced = Estado de descargas sincronizado con qBittorrent
+activity_msg_not_found = Descarga no encontrada
+activity_msg_imported = Se importaron { $count } archivo(s)
+activity_msg_removed = Entrada de descarga eliminada
+
+# Admin Users
+admin_users_subtitle = Gestiona cuentas de usuario, roles y permisos de autoaprobación por tipo de medio.
+admin_users_create_heading = Crear usuario
+admin_users_add = Añadir usuario
+admin_users_col_user = Usuario
+admin_users_col_permissions = Permisos
+admin_users_col_actions = Acciones
+admin_users_role_user = Usuario
+admin_users_auto_movies = Autoaprobar películas
+admin_users_auto_tv = Autoaprobar series
+admin_users_save = Guardar
+admin_users_you = Tú
+admin_users_created = Usuario «{ $username }» creado
+admin_users_updated = Permisos de usuario actualizados
+admin_users_cannot_delete_self = No puedes eliminar tu propia cuenta
+admin_users_deleted = Usuario eliminado
+
+# Admin System
+admin_status_subtitle = Estado de integraciones y configuración de solo lectura cargada desde config.toml (secretos ocultos).
+admin_status_tmdb = Metadatos TMDB
+admin_status_prowlarr = Prowlarr (Torrents)
+admin_status_qbit = qBittorrent Web
+admin_status_oidc = Autenticación OIDC
+admin_status_healthy = Activo
+admin_status_offline = Desconectado
+admin_status_movies_ratio = Películas (Disp. / Total)
+admin_status_series_episodes = Series / Episodios
+admin_status_pending_active = Pendientes / Descargas activas
+admin_status_config_heading = Configuración activa de config.toml
+admin_status_server_addr = Dirección del servidor
+admin_status_auth_mode = Modo de autenticación
+admin_status_oidc_redirect = URI de redirección OIDC
+admin_status_sqlite = Base de datos SQLite
+admin_status_movies_dir = Carpeta de películas
+admin_status_tv_dir = Carpeta de series
+admin_status_import_mode = Modo de importación
+admin_status_prowlarr_url = URL de Prowlarr (solo torrents)
+admin_status_qbit_url = URL de qBittorrent
+admin_status_scoring_rules = Reglas de puntuación cargadas
+admin_status_rules_count = { $count } reglas
+admin_status_audio_languages = Idiomas de audio predeterminados
+admin_status_auth_local_oidc = Local + OIDC ({ $provider })
+admin_status_auth_oidc_only = Solo OIDC ({ $provider })
+admin_status_auth_local = Cuentas locales
+admin_status_auth_none = Ninguno

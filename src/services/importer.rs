@@ -16,10 +16,12 @@ const VIDEO_EXTENSIONS: &[&str] = &["mkv", "mp4", "avi", "m4v", "mov", "ts", "we
 const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub"];
 const MIN_VIDEO_BYTES: u64 = 10 * 1024 * 1024; // 10 MiB in production (overridable in helpers)
 
-static RE_SE_EP: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[\s._\-\[\(])S(\d{1,2})E(\d{1,3})(?:$|[\s._\-\]\)])").unwrap());
-static RE_ALT_SE_EP: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[\s._\-\[\(])(\d{1,2})x(\d{1,3})(?:$|[\s._\-\]\)])").unwrap());
+static RE_SE_EP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[\s._\-\[\(])S(\d{1,2})E(\d{1,3})(?:$|[\s._\-\]\)])").unwrap()
+});
+static RE_ALT_SE_EP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[\s._\-\[\(])(\d{1,2})x(\d{1,3})(?:$|[\s._\-\]\)])").unwrap()
+});
 
 #[derive(Debug, Clone, Default)]
 pub struct ImportSummary {
@@ -91,7 +93,10 @@ pub async fn import_download_with_min_bytes(
     min_video_bytes: u64,
 ) -> anyhow::Result<ImportSummary> {
     let Some(raw_content_path) = download.content_path.as_deref() else {
-        bail!("Download {} has no content_path reported by qBittorrent", download.id);
+        bail!(
+            "Download {} has no content_path reported by qBittorrent",
+            download.id
+        );
     };
     let source_path = map_download_path(config, raw_content_path);
     if !source_path.exists() {
@@ -115,7 +120,8 @@ pub async fn import_download_with_min_bytes(
             Ok(summary)
         }
         Err(err) => {
-            let _ = downloads::update_status(pool, download.id, "failed", Some(&err.to_string())).await;
+            let _ =
+                downloads::update_status(pool, download.id, "failed", Some(&err.to_string())).await;
             Err(err)
         }
     }
@@ -420,8 +426,9 @@ fn place_file(src: &Path, dest: &Path, mode: ImportMode) -> anyhow::Result<()> {
             }
         }
         ImportMode::Copy => {
-            fs::copy(src, dest)
-                .with_context(|| format!("failed to copy {} -> {}", src.display(), dest.display()))?;
+            fs::copy(src, dest).with_context(|| {
+                format!("failed to copy {} -> {}", src.display(), dest.display())
+            })?;
         }
         ImportMode::Move => {
             if fs::rename(src, dest).is_err() {

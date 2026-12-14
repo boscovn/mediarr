@@ -220,7 +220,12 @@ impl OidcClient {
 
         if let Some(ref id_token) = token_resp.id_token {
             let id_claims = decode_jwt_payload(id_token)?;
-            validate_id_token_claims(&id_claims, &doc.issuer, self.config.client_id.trim(), &stored.nonce)?;
+            validate_id_token_claims(
+                &id_claims,
+                &doc.issuer,
+                self.config.client_id.trim(),
+                &stored.nonce,
+            )?;
             merged_claims = id_claims;
         }
 
@@ -359,7 +364,9 @@ async fn sync_oidc_user(
     // 1. Lookup by linked OIDC `sub`
     if let Some(existing) = users::find_by_oidc_subject(db, sub).await? {
         sync_permissions_if_configured(db, oidc_cfg, &existing, role, auto_movies, auto_tv).await?;
-        return Ok(users::find_by_id(db, existing.id).await?.unwrap_or(existing));
+        return Ok(users::find_by_id(db, existing.id)
+            .await?
+            .unwrap_or(existing));
     }
 
     // 2. Fallback: match existing user by email and link `oidc_subject`
@@ -367,12 +374,16 @@ async fn sync_oidc_user(
         users::link_oidc_subject(db, existing.id, sub).await?;
         sync_permissions_if_configured(db, oidc_cfg, &existing, role, auto_movies, auto_tv).await?;
         info!(user = %existing.username, "Linked existing user to OIDC subject");
-        return Ok(users::find_by_id(db, existing.id).await?.unwrap_or(existing));
+        return Ok(users::find_by_id(db, existing.id)
+            .await?
+            .unwrap_or(existing));
     }
 
     // 3. Provision a new user if auto_create_users is enabled
     if !oidc_cfg.auto_create_users {
-        bail!("Account provisioning via OIDC is disabled; ask an administrator to create your account first");
+        bail!(
+            "Account provisioning via OIDC is disabled; ask an administrator to create your account first"
+        );
     }
 
     let existing_count = users::count_users(db).await?;

@@ -9,6 +9,7 @@ use topcoat::view::{View, class, view};
 
 use crate::components::{alert_box, app_shell, status_badge};
 use crate::db::downloads;
+use crate::i18n::t;
 use crate::services::auth::{require_admin, require_user};
 use crate::services::importer;
 use crate::services::scorer::format_bytes;
@@ -28,7 +29,7 @@ pub struct DownloadIdForm {
     pub delete_from_client: bool,
 }
 
-#[page(with(Metadata::new().title("Activity — Mediarr")))]
+#[page(with(Metadata::new().title(t!(title_activity))))]
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let state: &AppState = context(cx);
@@ -48,9 +49,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             <div class="space-y-6">
                 <div class="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                        <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">"Activity"</h1>
+                        <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">(t!(nav_activity))</h1>
                         <p class="mt-1 text-sm text-zinc-400">
-                            "qBittorrent transfer progress and automated post-download imports."
+                            (t!(activity_subtitle))
                         </p>
                     </div>
 
@@ -60,7 +61,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 type="submit"
                                 class="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
                             >
-                                "Sync qBittorrent"
+                                (t!(activity_sync))
                             </button>
                         </form>
                     }
@@ -75,27 +76,42 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
                 if list.is_empty() {
                     <div class="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-12 text-center text-sm text-zinc-400">
-                        "No downloads tracked yet."
+                        (t!(activity_empty))
                     </div>
                 } else {
                     <div class="divide-y divide-zinc-800/70 rounded-xl border border-zinc-800/80 bg-zinc-900/40">
                         for dl in &list {
                             let pct = (dl.progress.clamp(0.0, 1.0) * 100.0).round() as i32;
                             let is_done = pct >= 100 || dl.status == "imported" || dl.status == "completed";
+                            let media_label = if dl.media_type == "movie" {
+                                t!(media_movie).resolve(cx).into_owned()
+                            } else {
+                                t!(media_series).resolve(cx).into_owned()
+                            };
+                            let season_chip = dl.season_number.map(|s| match dl.episode_number {
+                                Some(e) => format!("S{s:02}E{e:02}"),
+                                None => {
+                                    let code = format!("S{s:02}");
+                                    t!(activity_pack, code: code.as_str()).resolve(cx).into_owned()
+                                }
+                            });
+                            let indexer_text =
+                                t!(activity_indexer, name: dl.indexer_name.as_str()).resolve(cx).into_owned();
+                            let size_fmt = format_bytes(dl.size_bytes);
+                            let size_text = t!(activity_size, size: size_fmt.as_str()).resolve(cx).into_owned();
+                            let qbit_text =
+                                t!(activity_qbit, state: dl.qbittorrent_state.as_str()).resolve(cx).into_owned();
+
                             <div class="p-4 sm:p-5">
                                 <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                                     <div class="min-w-0 flex-1 space-y-1.5">
                                         <div class="flex flex-wrap items-center gap-2">
                                             <span class="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-400">
-                                                (&dl.media_type)
+                                                (&media_label)
                                             </span>
-                                            if let Some(s) = dl.season_number {
+                                            if let Some(ref chip) = season_chip {
                                                 <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-200">
-                                                    if let Some(e) = dl.episode_number {
-                                                        (format!("S{s:02}E{e:02}"))
-                                                    } else {
-                                                        (format!("S{s:02} Pack"))
-                                                    }
+                                                    (chip)
                                                 </span>
                                             }
                                             status_badge(status: &dl.status)
@@ -104,12 +120,12 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                         <div class="truncate text-sm font-medium text-zinc-100">(&dl.title)</div>
                                         <div class="flex flex-wrap gap-3 font-mono text-xs tabular-nums text-zinc-500">
                                             if !dl.indexer_name.is_empty() {
-                                                <span>"Indexer: " (&dl.indexer_name)</span>
+                                                <span>(&indexer_text)</span>
                                             }
                                             if dl.size_bytes > 0 {
-                                                <span>"Size: " (format_bytes(dl.size_bytes))</span>
+                                                <span>(&size_text)</span>
                                             }
-                                            <span>"qBit: " (&dl.qbittorrent_state)</span>
+                                            <span>(&qbit_text)</span>
                                         </div>
                                         if let Some(ref err) = dl.error_message {
                                             <div class="rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
@@ -127,7 +143,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                         type="submit"
                                                         class="rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 transition hover:bg-white"
                                                     >
-                                                        "Import Now"
+                                                        (t!(activity_import_now))
                                                     </button>
                                                 </form>
                                             }
@@ -138,7 +154,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                     type="submit"
                                                     class="rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-400 transition hover:border-rose-500/30 hover:text-rose-300"
                                                 >
-                                                    "Remove"
+                                                    (t!(activity_remove))
                                                 </button>
                                             </form>
                                         </div>
@@ -175,10 +191,10 @@ pub async fn sync(cx: &Cx) -> Result<SeeOther> {
     let base = href!(page).resolve(cx);
 
     match worker::sync_downloads_once(state).await {
-        Ok(()) => Ok(see_other(format!(
-            "{base}?msg={}",
-            urlencoding::encode("Synced download status with qBittorrent")
-        ))),
+        Ok(()) => {
+            let msg = t!(activity_msg_synced).resolve(cx).into_owned();
+            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+        }
         Err(err) => Ok(see_other(format!(
             "{base}?err={}",
             urlencoding::encode(&err.to_string())
@@ -196,17 +212,15 @@ pub async fn retry_import(cx: &Cx, Form(form): Form<DownloadIdForm>) -> Result<S
         .await
         .map_err(topcoat::Error::from_anyhow)?
     else {
-        return Ok(see_other(format!(
-            "{base}?err={}",
-            urlencoding::encode("Download not found")
-        )));
+        let msg = t!(activity_msg_not_found).resolve(cx).into_owned();
+        return Ok(see_other(format!("{base}?err={}", urlencoding::encode(&msg))));
     };
 
     match importer::import_download(&state.db, &state.config.media, &dl).await {
-        Ok(summary) => Ok(see_other(format!(
-            "{base}?msg={}",
-            urlencoding::encode(&format!("Imported {} file(s)", summary.files_imported))
-        ))),
+        Ok(summary) => {
+            let msg = t!(activity_msg_imported, count: summary.files_imported).resolve(cx).into_owned();
+            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+        }
         Err(err) => Ok(see_other(format!(
             "{base}?err={}",
             urlencoding::encode(&err.to_string())
@@ -239,8 +253,6 @@ pub async fn remove(cx: &Cx, Form(form): Form<DownloadIdForm>) -> Result<SeeOthe
     downloads::delete_download(&state.db, form.download_id)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
-    Ok(see_other(format!(
-        "{base}?msg={}",
-        urlencoding::encode("Download entry removed")
-    )))
+    let msg = t!(activity_msg_removed).resolve(cx).into_owned();
+    Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
 }

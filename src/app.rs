@@ -2,6 +2,7 @@ pub mod activity;
 pub mod admin;
 pub mod auth;
 pub mod library;
+pub mod locale;
 pub mod login;
 pub mod logout;
 pub mod movie;
@@ -15,6 +16,7 @@ use topcoat::Result;
 use topcoat::asset::{AssetBundle, RouterBuilderAssetExt};
 use topcoat::context::{Cx, context};
 use topcoat::cookie::CookieLayer;
+use topcoat::l10n::locale as request_locale;
 use topcoat::metadata::Metadata;
 use topcoat::router::{Router, RouterBuilderDiscoverExt, Slot, href, layout, module_router, page};
 use topcoat::runtime::{RuntimeLayer, Signal, shard};
@@ -24,6 +26,7 @@ use topcoat::view::{View, view};
 
 use crate::components::{alert_box, app_shell, media_card, status_badge};
 use crate::db::media;
+use crate::i18n::{LocaleLayer, t};
 use crate::integrations::tmdb::{MediaKind, MediaSummary};
 use crate::services::auth::{MediarrCookieTokenStore, require_user};
 use crate::state::AppState;
@@ -44,6 +47,9 @@ pub fn build_router(state: AppState, assets: Option<AssetBundle>) -> Router {
             secure_cookies,
         )))
         .with(SessionLifetime(session_lifetime))
+        // For same-path layers (`/`), Topcoat executes the most recently registered layer first.
+        // Register LocaleLayer before CookieLayer so cookies(cx) is ready when LocaleLayer runs.
+        .layer(LocaleLayer)
         .layer(CookieLayer::new())
         .layer(RuntimeLayer::new());
 
@@ -54,12 +60,13 @@ pub fn build_router(state: AppState, assets: Option<AssetBundle>) -> Router {
     builder.build()
 }
 
-#[layout(with(Metadata::new().title("Mediarr")))]
+#[layout(with(Metadata::new().title(t!(title_app))))]
 async fn root(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
     let has_assets = context::<AssetsEnabled>(cx).0;
+    let loc = request_locale(cx);
     Ok(view! {
         <!DOCTYPE html>
-        <html lang="en" class="dark">
+        <html lang=(loc.id()) dir=(loc.id().direction()) class="dark">
             <head>
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -80,7 +87,7 @@ async fn root(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
     })
 }
 
-#[page(with(Metadata::new().title("Discover — Mediarr")))]
+#[page(with(Metadata::new().title(t!(title_discover))))]
 pub async fn discover(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let state: &AppState = context(cx);
@@ -94,7 +101,7 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
         (
             Vec::new(),
             Vec::new(),
-            Some("TMDB API key is not set. Add your key under [metadata.tmdb] in config.toml to enable discovery.".to_string()),
+            Some(t!(discover_tmdb_missing).resolve(cx).into_owned()),
         )
     };
 
@@ -147,7 +154,7 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                             <div class="max-w-xl space-y-3">
                                 <div class="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
                                     <span class="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-100 backdrop-blur-sm">
-                                        "Featured"
+                                        (t!(discover_featured))
                                     </span>
                                     if let Some(y) = feat.year {
                                         <span class="font-mono tabular-nums">(y)</span>
@@ -177,7 +184,7 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                                             href=(link)
                                             class="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-950 transition hover:bg-white"
                                         >
-                                            <span>"View Details"</span>
+                                            <span>(t!(discover_view_details))</span>
                                             <span>"→"</span>
                                         </a>
                                     </div>
@@ -194,8 +201,8 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                 if !trending_movies.is_empty() {
                     <section class="space-y-4">
                         <div class="flex items-center justify-between">
-                            <h2 class="text-base font-semibold tracking-tight text-zinc-100">"Trending Movies"</h2>
-                            <span class="font-mono text-xs tabular-nums text-zinc-500">"This week"</span>
+                            <h2 class="text-base font-semibold tracking-tight text-zinc-100">(t!(discover_trending_movies))</h2>
+                            <span class="font-mono text-xs tabular-nums text-zinc-500">(t!(discover_this_week))</span>
                         </div>
                         <div class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
                             for item in trending_movies.iter().take(12) {
@@ -211,8 +218,8 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                 if !trending_tv.is_empty() {
                     <section class="space-y-4">
                         <div class="flex items-center justify-between">
-                            <h2 class="text-base font-semibold tracking-tight text-zinc-100">"Trending Series"</h2>
-                            <span class="font-mono text-xs tabular-nums text-zinc-500">"This week"</span>
+                            <h2 class="text-base font-semibold tracking-tight text-zinc-100">(t!(discover_trending_tv))</h2>
+                            <span class="font-mono text-xs tabular-nums text-zinc-500">(t!(discover_this_week))</span>
                         </div>
                         <div class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
                             for item in trending_tv.iter().take(12) {
@@ -243,7 +250,7 @@ pub async fn global_search_results(
     } else {
         let state: &AppState = context(cx);
         let results: std::result::Result<Vec<MediaSummary>, String> = if !state.tmdb.is_configured() {
-            Err("Configure [metadata.tmdb].api_key in config.toml to search.".to_string())
+            Err(t!(search_tmdb_missing).resolve(cx).into_owned())
         } else {
             state
                 .tmdb
@@ -277,6 +284,7 @@ pub async fn global_search_results(
     };
 
     let empty_query = String::new();
+    let results_heading = t!(search_results_for, query: trimmed.as_str()).resolve(cx).into_owned();
 
     Ok(view! {
         if active {
@@ -284,7 +292,7 @@ pub async fn global_search_results(
                 <div class="flex items-center justify-between gap-3 border-b border-zinc-800/80 pb-3">
                     <div class="flex items-baseline gap-2.5">
                         <h2 class="text-sm font-semibold text-zinc-100">
-                            "Search results for “" (&trimmed) "”"
+                            (&results_heading)
                         </h2>
                         <span class="font-mono text-xs tabular-nums text-zinc-500">
                             (items.len())
@@ -295,14 +303,14 @@ pub async fn global_search_results(
                         @click=$(|_e| query_signal.set(empty_query))
                         class="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100"
                     >
-                        "Clear"
+                        (t!(search_clear))
                     </button>
                 </div>
 
                 if let Some(err) = error_msg {
                     alert_box(kind: "error", message: &err)
                 } else if items.is_empty() {
-                    <p class="py-4 text-sm text-zinc-400">"No movies or series matched your query."</p>
+                    <p class="py-4 text-sm text-zinc-400">(t!(search_no_results))</p>
                 } else {
                     <div class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
                         for item in items.iter().take(18) {

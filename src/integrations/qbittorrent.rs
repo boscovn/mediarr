@@ -126,7 +126,10 @@ impl QbittorrentClient {
         Ok(())
     }
 
-    async fn ensure_logged_in_and_send<F, Fut>(&self, mut make_req: F) -> anyhow::Result<reqwest::Response>
+    async fn ensure_logged_in_and_send<F, Fut>(
+        &self,
+        mut make_req: F,
+    ) -> anyhow::Result<reqwest::Response>
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,

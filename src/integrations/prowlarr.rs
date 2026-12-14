@@ -140,7 +140,11 @@ impl ProwlarrRelease {
         self.magnet_url
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| self.download_url.as_deref().filter(|s| !s.trim().is_empty()))
+            .or_else(|| {
+                self.download_url
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            })
     }
 
     pub fn is_torrent(&self) -> bool {
@@ -204,8 +208,12 @@ impl ProwlarrClient {
             .ok()
             .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
 
-        let mut current = Url::parse(trimmed)
-            .with_context(|| format!("invalid torrent download URL: {}", sanitize_location(trimmed)))?;
+        let mut current = Url::parse(trimmed).with_context(|| {
+            format!(
+                "invalid torrent download URL: {}",
+                sanitize_location(trimmed)
+            )
+        })?;
 
         const MAX_REDIRECTS: usize = 6;
         for _ in 0..=MAX_REDIRECTS {
@@ -220,10 +228,9 @@ impl ProwlarrClient {
                 req = req.header("X-Api-Key", self.config.api_key.trim());
             }
 
-            let resp = req
-                .send()
-                .await
-                .with_context(|| format!("failed to fetch torrent from {}", sanitize_url(&current)))?;
+            let resp = req.send().await.with_context(|| {
+                format!("failed to fetch torrent from {}", sanitize_url(&current))
+            })?;
 
             let status = resp.status();
             let content_type = resp
@@ -324,7 +331,9 @@ impl ProwlarrClient {
         imdb_id: Option<&str>,
     ) -> anyhow::Result<Vec<ProwlarrRelease>> {
         let query = match (imdb_id, year) {
-            (Some(imdb), _) if !imdb.trim().is_empty() => format!("{} {{ImdbId:{}}}", title.trim(), imdb.trim()),
+            (Some(imdb), _) if !imdb.trim().is_empty() => {
+                format!("{} {{ImdbId:{}}}", title.trim(), imdb.trim())
+            }
             (_, Some(y)) => format!("{} {y}", title.trim()),
             _ => title.trim().to_string(),
         };

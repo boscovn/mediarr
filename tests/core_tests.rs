@@ -1,8 +1,8 @@
 use std::fs;
 
-use mediarr::config::{Config, ImportMode, MediaConfig};
-use mediarr::db::{self, downloads, media, requests as db_requests, users};
+use mediarr::config::{Config, ImportMode, LanguageConfig, MediaConfig};
 use mediarr::db::requests::EpisodeRef;
+use mediarr::db::{self, downloads, media, requests as db_requests, users};
 use mediarr::integrations::prowlarr::{ProwlarrClient, ProwlarrRelease, TorrentPayload};
 use mediarr::integrations::qbittorrent::QbittorrentClient;
 use mediarr::integrations::tmdb::{MediaKind, TmdbClient};
@@ -116,8 +116,20 @@ fn release_parser_and_scorer_rank_and_reject_correctly() {
     let scored = score_releases(releases, &cfg.indexers, None);
     let best = pick_best_release(&scored).expect("should pick valid release");
     assert!(best.release.title.contains("BluRay.x265-GOOD"));
-    assert!(scored.iter().find(|r| r.release.guid == "1").unwrap().rejected);
-    assert!(scored.iter().find(|r| r.release.guid == "3").unwrap().rejected);
+    assert!(
+        scored
+            .iter()
+            .find(|r| r.release.guid == "1")
+            .unwrap()
+            .rejected
+    );
+    assert!(
+        scored
+            .iter()
+            .find(|r| r.release.guid == "3")
+            .unwrap()
+            .rejected
+    );
 }
 
 #[tokio::test]
@@ -157,7 +169,10 @@ async fn prowlarr_filters_out_usenet_nzb_releases() {
     cfg.indexers.prowlarr.api_key = "secret-key".into();
 
     let client = ProwlarrClient::new(cfg.indexers.prowlarr).unwrap();
-    let results = client.search_movie("Inception", Some(2010), None).await.unwrap();
+    let results = client
+        .search_movie("Inception", Some(2010), None)
+        .await
+        .unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].guid, "tor-1");
     assert!(results[0].is_torrent());
@@ -222,7 +237,10 @@ async fn prowlarr_reports_sso_auth_block_and_html_redirects_clearly() {
         .respond_with(
             ResponseTemplate::new(401)
                 .insert_header("Content-Type", "text/html; charset=utf-8")
-                .insert_header("Location", "https://auth.example.com/?rd=https://prow.example.com"),
+                .insert_header(
+                    "Location",
+                    "https://auth.example.com/?rd=https://prow.example.com",
+                ),
         )
         .mount(&auth_401)
         .await;
@@ -252,7 +270,10 @@ async fn prowlarr_reports_sso_auth_block_and_html_redirects_clearly() {
         err_msg.contains("https://auth.example.com/"),
         "expected sanitized auth redirect host, got: {err_msg}"
     );
-    assert!(!err_msg.contains("?rd="), "query string should be stripped: {err_msg}");
+    assert!(
+        !err_msg.contains("?rd="),
+        "query string should be stripped: {err_msg}"
+    );
 
     let health_401 = client_401.health_check().await;
     assert!(!health_401.ok);
@@ -308,8 +329,7 @@ async fn qbittorrent_auto_reauthenticates_and_adds_torrent() {
     Mock::given(method("POST"))
         .and(path("/api/v2/auth/login"))
         .respond_with(
-            ResponseTemplate::new(204)
-                .insert_header("Set-Cookie", "QBT_SID_8080=test-sid; Path=/"),
+            ResponseTemplate::new(204).insert_header("Set-Cookie", "QBT_SID_8080=test-sid; Path=/"),
         )
         .mount(&server)
         .await;
@@ -419,8 +439,18 @@ async fn user_roles_and_request_approval_workflow() {
     assert!(!regular.can_auto_approve_movies());
 
     // Authentication works with email or username
-    assert!(authenticate(&state, "bob", "supersecret2").await.unwrap().is_some());
-    assert!(authenticate(&state, "bob@local.test", "wrongpass").await.unwrap().is_none());
+    assert!(
+        authenticate(&state, "bob", "supersecret2")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        authenticate(&state, "bob@local.test", "wrongpass")
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // Regular user submits movie request -> pending
     let req = requests::request_movie(&state, &regular, 603, Some("1080p please".into()))
@@ -433,7 +463,10 @@ async fn user_roles_and_request_approval_workflow() {
     requests::approve_request(&state, &admin, req.id, false)
         .await
         .unwrap();
-    let updated = db_requests::find_by_id(&state.db, req.id).await.unwrap().unwrap();
+    let updated = db_requests::find_by_id(&state.db, req.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(updated.status, "approved");
     assert_eq!(db_requests::count_pending(&state.db).await.unwrap(), 0);
 }
@@ -453,6 +486,7 @@ async fn importer_hardlinks_movie_and_tv_season_pack_with_jellyfin_naming() {
         import_mode: ImportMode::Hardlink,
         remote_download_prefix: Some("/remote/downloads".into()),
         local_download_prefix: Some(dl_dir.clone()),
+        languages: LanguageConfig::default(),
     };
 
     // Verify path mapping and filename helpers
@@ -460,7 +494,10 @@ async fn importer_hardlinks_movie_and_tv_season_pack_with_jellyfin_naming() {
         map_download_path(&media_cfg, "/remote/downloads/foo"),
         dl_dir.join("foo")
     );
-    assert_eq!(sanitize_filename("Spider-Man: No Way Home?"), "Spider-Man No Way Home");
+    assert_eq!(
+        sanitize_filename("Spider-Man: No Way Home?"),
+        "Spider-Man No Way Home"
+    );
     assert_eq!(parse_season_episode("Show.S02E05.1080p.mkv"), Some((2, 5)));
     assert_eq!(parse_season_episode("Show.1x03.720p.mp4"), Some((1, 3)));
 
@@ -477,6 +514,7 @@ async fn importer_hardlinks_movie_and_tv_season_pack_with_jellyfin_naming() {
             imdb_id: Some("tt0133093".into()),
             title: "The Matrix".into(),
             original_title: None,
+            original_language: Some("en".into()),
             overview: String::new(),
             release_date: Some("1999-03-31".into()),
             year: Some(1999),
@@ -504,8 +542,16 @@ async fn importer_hardlinks_movie_and_tv_season_pack_with_jellyfin_naming() {
 
     let movie_dl_folder = dl_dir.join("The.Matrix.1999.1080p");
     fs::create_dir_all(&movie_dl_folder).unwrap();
-    fs::write(movie_dl_folder.join("The.Matrix.1999.1080p.mkv"), vec![0u8; 2048]).unwrap();
-    fs::write(movie_dl_folder.join("The.Matrix.1999.1080p.en.srt"), b"1\n00:00:01,000 --> 00:00:02,000\nWake up").unwrap();
+    fs::write(
+        movie_dl_folder.join("The.Matrix.1999.1080p.mkv"),
+        vec![0u8; 2048],
+    )
+    .unwrap();
+    fs::write(
+        movie_dl_folder.join("The.Matrix.1999.1080p.en.srt"),
+        b"1\n00:00:01,000 --> 00:00:02,000\nWake up",
+    )
+    .unwrap();
     fs::write(movie_dl_folder.join("sample.mkv"), vec![0u8; 4096]).unwrap();
 
     let dl = downloads::create_download(
@@ -549,9 +595,15 @@ async fn importer_hardlinks_movie_and_tv_season_pack_with_jellyfin_naming() {
     assert!(expected_movie.exists());
     assert!(expected_sub.exists());
 
-    let movie_after = media::find_movie_by_id(&pool, movie.id).await.unwrap().unwrap();
+    let movie_after = media::find_movie_by_id(&pool, movie.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(movie_after.status, "available");
-    let req_after = db_requests::find_by_id(&pool, movie_req.id).await.unwrap().unwrap();
+    let req_after = db_requests::find_by_id(&pool, movie_req.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(req_after.status, "available");
 
     // --- TV season pack import ---
@@ -561,6 +613,8 @@ async fn importer_hardlinks_movie_and_tv_season_pack_with_jellyfin_naming() {
             tmdb_id: 95396,
             imdb_id: None,
             title: "Severance".into(),
+            original_name: None,
+            original_language: Some("en".into()),
             overview: String::new(),
             first_air_date: Some("2022-02-18".into()),
             year: Some(2022),
@@ -607,8 +661,16 @@ async fn importer_hardlinks_movie_and_tv_season_pack_with_jellyfin_naming() {
 
     let tv_pack_dir = dl_dir.join("Severance.S01.1080p");
     fs::create_dir_all(&tv_pack_dir).unwrap();
-    fs::write(tv_pack_dir.join("Severance.S01E01.1080p.mkv"), vec![0u8; 2048]).unwrap();
-    fs::write(tv_pack_dir.join("Severance.S01E02.1080p.mkv"), vec![0u8; 2048]).unwrap();
+    fs::write(
+        tv_pack_dir.join("Severance.S01E01.1080p.mkv"),
+        vec![0u8; 2048],
+    )
+    .unwrap();
+    fs::write(
+        tv_pack_dir.join("Severance.S01E02.1080p.mkv"),
+        vec![0u8; 2048],
+    )
+    .unwrap();
 
     let tv_dl = downloads::create_download(
         &pool,
@@ -640,15 +702,29 @@ async fn importer_hardlinks_movie_and_tv_season_pack_with_jellyfin_naming() {
     .await
     .unwrap();
 
-    let tv_dl_ready = downloads::find_by_id(&pool, tv_dl.id).await.unwrap().unwrap();
+    let tv_dl_ready = downloads::find_by_id(&pool, tv_dl.id)
+        .await
+        .unwrap()
+        .unwrap();
     let tv_summary = import_download_with_min_bytes(&pool, &media_cfg, &tv_dl_ready, 100)
         .await
         .unwrap();
     assert_eq!(tv_summary.files_imported, 2);
-    assert!(tv_dir.join("Severance (2022)/Season 01/Severance - S01E01 - Good News About Hell.mkv").exists());
-    assert!(tv_dir.join("Severance (2022)/Season 01/Severance - S01E02 - Half Loop.mkv").exists());
+    assert!(
+        tv_dir
+            .join("Severance (2022)/Season 01/Severance - S01E01 - Good News About Hell.mkv")
+            .exists()
+    );
+    assert!(
+        tv_dir
+            .join("Severance (2022)/Season 01/Severance - S01E02 - Half Loop.mkv")
+            .exists()
+    );
 
-    let show_after = media::find_tv_show_by_id(&pool, show.id).await.unwrap().unwrap();
+    let show_after = media::find_tv_show_by_id(&pool, show.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(show_after.status, "available");
 
     // Library scan helper works cleanly on existing folders
@@ -694,15 +770,33 @@ fn scorer_distinguishes_individual_episodes_from_season_packs() {
     );
     let ep_best = pick_best_release(&ep_scored).unwrap();
     assert_eq!(ep_best.release.guid, "ep-s1e2");
-    assert!(ep_scored.iter().find(|r| r.release.guid == "ep-s1e3").unwrap().rejected);
-    assert!(ep_scored.iter().find(|r| r.release.guid == "pack-s2").unwrap().rejected);
+    assert!(
+        ep_scored
+            .iter()
+            .find(|r| r.release.guid == "ep-s1e3")
+            .unwrap()
+            .rejected
+    );
+    assert!(
+        ep_scored
+            .iter()
+            .find(|r| r.release.guid == "pack-s2")
+            .unwrap()
+            .rejected
+    );
 
     // Whole season target picks S01 pack over S01E02 and rejects S02 pack
     let season_scored =
         score_releases_for_target(releases, &cfg.indexers, ReleaseTarget::TvSeason(1));
     let season_best = pick_best_release(&season_scored).unwrap();
     assert_eq!(season_best.release.guid, "pack-s1");
-    assert!(season_scored.iter().find(|r| r.release.guid == "pack-s2").unwrap().rejected);
+    assert!(
+        season_scored
+            .iter()
+            .find(|r| r.release.guid == "pack-s2")
+            .unwrap()
+            .rejected
+    );
 }
 
 #[tokio::test]
@@ -778,7 +872,10 @@ async fn individual_episode_request_monitors_only_requested_episode_and_complete
         }]
     );
 
-    let show = media::find_tv_show_by_tmdb(&pool, 95396).await.unwrap().unwrap();
+    let show = media::find_tv_show_by_tmdb(&pool, 95396)
+        .await
+        .unwrap()
+        .unwrap();
     let eps = media::list_episodes(&pool, show.id).await.unwrap();
     assert_eq!(eps.len(), 2);
     // S01E01 stays unmonitored; S01E02 is monitored/wanted
@@ -826,10 +923,17 @@ async fn individual_episode_request_monitors_only_requested_episode_and_complete
         .await
         .unwrap();
     assert_eq!(summary.files_imported, 1);
-    assert!(tv_dir.join("Severance (2022)/Season 01/Severance - S01E02 - Half Loop.mkv").exists());
+    assert!(
+        tv_dir
+            .join("Severance (2022)/Season 01/Severance - S01E02 - Half Loop.mkv")
+            .exists()
+    );
 
     // The individual episode request is now `available`!
-    let req_after = db_requests::find_by_id(&pool, req.id).await.unwrap().unwrap();
+    let req_after = db_requests::find_by_id(&pool, req.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(req_after.status, "available");
 }
 
@@ -928,7 +1032,9 @@ async fn prowlarr_resolve_download_handles_magnet_redirect_torrent_file_and_sso_
         .await
         .unwrap_err();
     assert!(
-        html_err.to_string().contains("HTML instead of a .torrent file"),
+        html_err
+            .to_string()
+            .contains("HTML instead of a .torrent file"),
         "expected HTML diagnostic, got: {html_err}"
     );
 }
@@ -958,6 +1064,7 @@ async fn worker_marks_missing_qbittorrent_download_as_failed_and_reconciles_movi
             imdb_id: Some("tt0020530".into()),
             title: "Un Chien Andalou".into(),
             original_title: None,
+            original_language: Some("fr".into()),
             overview: String::new(),
             release_date: Some("1929-06-06".into()),
             year: Some(1929),
@@ -1053,6 +1160,8 @@ async fn cancel_request_cleans_up_orphaned_media_but_preserves_available_items()
             tmdb_id: 124364,
             imdb_id: None,
             title: "FROM".into(),
+            original_name: None,
+            original_language: Some("en".into()),
             overview: String::new(),
             first_air_date: Some("2022-02-20".into()),
             year: Some(2022),
@@ -1112,9 +1221,24 @@ async fn cancel_request_cleans_up_orphaned_media_but_preserves_available_items()
     requests::cancel_request(&state, &admin, tv_req.id)
         .await
         .unwrap();
-    assert!(media::find_tv_show_by_id(&pool, show.id).await.unwrap().is_none());
-    assert!(media::list_seasons(&pool, show.id).await.unwrap().is_empty());
-    assert!(media::list_episodes(&pool, show.id).await.unwrap().is_empty());
+    assert!(
+        media::find_tv_show_by_id(&pool, show.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        media::list_seasons(&pool, show.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        media::list_episodes(&pool, show.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     // 2. Available movie is preserved even when its request is deleted
     let movie = media::upsert_movie(
@@ -1124,6 +1248,7 @@ async fn cancel_request_cleans_up_orphaned_media_but_preserves_available_items()
             imdb_id: None,
             title: "Un Chien Andalou".into(),
             original_title: None,
+            original_language: Some("fr".into()),
             overview: String::new(),
             release_date: Some("1929-06-06".into()),
             year: Some(1929),
@@ -1160,7 +1285,12 @@ async fn cancel_request_cleans_up_orphaned_media_but_preserves_available_items()
     requests::cancel_request(&state, &admin, movie_req.id)
         .await
         .unwrap();
-    assert!(media::find_movie_by_id(&pool, movie.id).await.unwrap().is_some());
+    assert!(
+        media::find_movie_by_id(&pool, movie.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -1227,17 +1357,16 @@ fn scorer_handles_multi_season_packs_spaced_codecs_and_title_mismatch() {
                 "Smiling Friends (2020) S01 S03 (1080p Mixed x265 10bit EAC3 5.1 Celdra) [QxR]",
                 200,
             ),
-            mk(
-                "s1-only",
-                "Smiling Friends S01 1080p WEBRip x265",
-                80,
-            ),
+            mk("s1-only", "Smiling Friends S01 1080p WEBRip x265", 80),
         ],
         &cfg.indexers,
         ReleaseTarget::TvSeason(1),
         Some("Smiling Friends"),
     );
-    assert_eq!(pick_best_release(&s1_scored).unwrap().release.guid, "s1-only");
+    assert_eq!(
+        pick_best_release(&s1_scored).unwrap().release.guid,
+        "s1-only"
+    );
     assert!(s1_scored[0].score > s1_scored[1].score);
 
     // Multi-season S01-S03 pack is rejected when searching Season 4
@@ -1274,7 +1403,10 @@ fn scorer_handles_multi_season_packs_spaced_codecs_and_title_mismatch() {
         },
         Some("Smiling Friends"),
     );
-    assert_eq!(pick_best_release(&ep_scored).unwrap().release.guid, "right-show");
+    assert_eq!(
+        pick_best_release(&ep_scored).unwrap().release.guid,
+        "right-show"
+    );
     assert!(
         ep_scored
             .iter()
@@ -1294,9 +1426,17 @@ async fn declining_or_canceling_tv_request_reconciles_unmonitored_episodes() {
     let admin = users::create_user(&pool, "a@test.local", "admin", "hash", "admin", true, true)
         .await
         .unwrap();
-    let member = users::create_user(&pool, "m@test.local", "member", "hash", "user", false, false)
-        .await
-        .unwrap();
+    let member = users::create_user(
+        &pool,
+        "m@test.local",
+        "member",
+        "hash",
+        "user",
+        false,
+        false,
+    )
+    .await
+    .unwrap();
 
     let show = media::upsert_tv_show(
         &pool,
@@ -1304,6 +1444,8 @@ async fn declining_or_canceling_tv_request_reconciles_unmonitored_episodes() {
             tmdb_id: 126506,
             imdb_id: None,
             title: "Smiling Friends".into(),
+            original_name: None,
+            original_language: Some("en".into()),
             overview: String::new(),
             first_air_date: Some("2020-04-01".into()),
             year: Some(2020),
@@ -1394,6 +1536,7 @@ async fn season_pack_import_missing_an_episode_reverts_missing_episode_from_down
         import_mode: ImportMode::Hardlink,
         remote_download_prefix: None,
         local_download_prefix: None,
+        languages: LanguageConfig::default(),
     };
 
     let pool = db::connect_in_memory().await.unwrap();
@@ -1403,6 +1546,8 @@ async fn season_pack_import_missing_an_episode_reverts_missing_episode_from_down
             tmdb_id: 126506,
             imdb_id: None,
             title: "Smiling Friends".into(),
+            original_name: None,
+            original_language: Some("en".into()),
             overview: String::new(),
             first_air_date: Some("2020-04-01".into()),
             year: Some(2020),
@@ -1453,8 +1598,16 @@ async fn season_pack_import_missing_an_episode_reverts_missing_episode_from_down
     // Pack only contains S01E01 and S01E02 (omits S01E03)
     let pack_dir = dl_dir.join("Smiling.Friends.S01.720p");
     fs::create_dir_all(&pack_dir).unwrap();
-    fs::write(pack_dir.join("Smiling.Friends.S01E01.720p.mkv"), vec![0u8; 2048]).unwrap();
-    fs::write(pack_dir.join("Smiling.Friends.S01E02.720p.mkv"), vec![0u8; 2048]).unwrap();
+    fs::write(
+        pack_dir.join("Smiling.Friends.S01E01.720p.mkv"),
+        vec![0u8; 2048],
+    )
+    .unwrap();
+    fs::write(
+        pack_dir.join("Smiling.Friends.S01E02.720p.mkv"),
+        vec![0u8; 2048],
+    )
+    .unwrap();
 
     let dl = downloads::create_download(
         &pool,
@@ -1498,5 +1651,286 @@ async fn season_pack_import_missing_an_episode_reverts_missing_episode_from_down
     assert_eq!(
         eps[2].status, "wanted",
         "episode omitted from completed season pack should revert from downloading to wanted"
+    );
+}
+
+#[test]
+fn language_detection_distinguishes_castellano_latino_dual_vose_and_ignores_title_words() {
+    use mediarr::services::languages::detect_release_audio;
+
+    let cast_dual = detect_release_audio(
+        "Dune.Part.Two.2024.1080p.BluRay.DUAL.Castellano.Ingles.x265",
+        &["Dune: Part Two"],
+    );
+    assert!(cast_dual.is_dual);
+    assert!(cast_dual.languages.contains(&"es-ES".to_string()));
+    assert!(cast_dual.languages.contains(&"en".to_string()));
+
+    let latino = detect_release_audio(
+        "Shrek.2001.1080p.WEB-DL.Latino.H264",
+        &["Shrek"],
+    );
+    assert_eq!(latino.languages, vec!["es-419".to_string()]);
+    assert!(!latino.is_dual, "WEB-DL must not trigger dual audio");
+
+    let vose = detect_release_audio(
+        "Parasite.2019.1080p.BluRay.VOSE.SUB.ESP.x265",
+        &["Parasite"],
+    );
+    assert!(vose.is_vose);
+    assert!(
+        vose.languages.is_empty(),
+        "SUB.ESP should be treated as subtitles (VOSE), not a Spanish audio dub"
+    );
+
+    // Language words inside the movie's own title must not be misread as foreign dubs
+    let title_word = detect_release_audio(
+        "The.French.Dispatch.2021.1080p.BluRay.x265-GROUP",
+        &["The French Dispatch"],
+    );
+    assert!(title_word.languages.is_empty());
+
+    let pair = detect_release_audio(
+        "Matrix.1999.1080p.BluRay.[Cast+Ing].mkv",
+        &["The Matrix"],
+    );
+    assert!(pair.is_dual);
+    assert!(pair.languages.contains(&"es-ES".to_string()));
+    assert!(pair.languages.contains(&"en".to_string()));
+}
+
+#[test]
+fn language_scoring_resolves_original_language_prefers_dubs_and_rejects_wrong_dubs() {
+    use mediarr::services::languages::LanguagePreference;
+    use mediarr::services::scorer::{ReleaseScoringContext, score_releases_with_context};
+
+    let cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+
+    let make_rel = |guid: &str, title: &str, seeders: i64| ProwlarrRelease {
+        guid: guid.into(),
+        title: title.into(),
+        indexer: "Idx".into(),
+        indexer_id: 1,
+        size: 5_000_000_000,
+        seeders: Some(seeders),
+        leechers: Some(2),
+        protocol: "torrent".into(),
+        download_url: None,
+        magnet_url: Some(format!("magnet:?xt=urn:btih:{guid}")),
+        info_hash: Some(guid.into()),
+        info_url: None,
+        publish_date: None,
+        indexer_flags: vec![],
+    };
+
+    // 1. Korean original film (Parasite) with default ["original", "es-ES", "en"], prefer_dual_audio=true
+    let default_pref = LanguagePreference {
+        preferred: vec!["original".into(), "es-ES".into(), "en".into()],
+        prefer_dual_audio: true,
+        strict: false,
+    };
+    let parasite_releases = vec![
+        make_rel("fr", "Parasite.2019.1080p.BluRay.FRENCH.x265", 200),
+        make_rel("lat", "Parasite.2019.1080p.BluRay.Latino.x265", 150),
+        make_rel("cast", "Parasite.2019.1080p.BluRay.Castellano.x265", 60),
+        make_rel("orig", "Parasite.2019.1080p.BluRay.KOREAN.x265", 40),
+        make_rel("dual", "Parasite.2019.1080p.BluRay.DUAL.Castellano.Korean.x265", 30),
+    ];
+    let ctx = ReleaseScoringContext {
+        accepted_titles: vec!["Parasite"],
+        original_language: Some("ko"),
+        language_preference: Some(&default_pref),
+    };
+    let scored = score_releases_with_context(parasite_releases, &cfg.indexers, ReleaseTarget::Movie, &ctx);
+    assert_eq!(
+        pick_best_release(&scored).unwrap().release.guid,
+        "dual",
+        "Dual Castellano + Original Korean should beat single-audio releases"
+    );
+    assert!(
+        scored.iter().find(|r| r.release.guid == "orig").unwrap().score
+            > scored.iter().find(|r| r.release.guid == "cast").unwrap().score,
+        "Original Korean should outrank single-audio Castellano when 'original' is rank 0"
+    );
+    assert!(scored.iter().find(|r| r.release.guid == "fr").unwrap().rejected);
+    assert!(scored.iter().find(|r| r.release.guid == "lat").unwrap().rejected);
+
+    // 2. Per-item override for an English movie (Shrek) preferring Castellano dub first
+    let dub_override = LanguagePreference {
+        preferred: vec!["es-ES".into(), "original".into()],
+        prefer_dual_audio: true,
+        strict: false,
+    };
+    let shrek_releases = vec![
+        make_rel("en_unmarked", "Shrek.2001.1080p.BluRay.x265", 100),
+        make_rel("es_generic", "Shrek.2001.1080p.BluRay.Spanish.x265", 40),
+        make_rel("es_cast", "Shrek.2001.1080p.BluRay.Castellano.x265", 30),
+        make_rel("es_lat", "Shrek.2001.1080p.BluRay.Latino.x265", 120),
+    ];
+    let ctx_dub = ReleaseScoringContext {
+        accepted_titles: vec!["Shrek"],
+        original_language: Some("en"),
+        language_preference: Some(&dub_override),
+    };
+    let scored_shrek =
+        score_releases_with_context(shrek_releases, &cfg.indexers, ReleaseTarget::Movie, &ctx_dub);
+    assert_eq!(pick_best_release(&scored_shrek).unwrap().release.guid, "es_cast");
+    assert!(!scored_shrek.iter().find(|r| r.release.guid == "es_generic").unwrap().rejected);
+    assert!(scored_shrek.iter().find(|r| r.release.guid == "es_lat").unwrap().rejected);
+
+    // 3. Strict mode vs non-strict fallback when only unmarked original exists and override asks only for es-ES
+    let strict_pref = LanguagePreference {
+        preferred: vec!["es-ES".into()],
+        prefer_dual_audio: true,
+        strict: true,
+    };
+    let fallback_pref = LanguagePreference {
+        preferred: vec!["es-ES".into()],
+        prefer_dual_audio: true,
+        strict: false,
+    };
+    let unmarked_only = vec![make_rel("unmarked", "Shrek.2001.1080p.BluRay.x265", 50)];
+    let strict_res = score_releases_with_context(
+        unmarked_only.clone(),
+        &cfg.indexers,
+        ReleaseTarget::Movie,
+        &ReleaseScoringContext {
+            accepted_titles: vec!["Shrek"],
+            original_language: Some("en"),
+            language_preference: Some(&strict_pref),
+        },
+    );
+    assert!(pick_best_release(&strict_res).is_none(), "strict mode should reject unmarked release");
+
+    let fallback_res = score_releases_with_context(
+        unmarked_only,
+        &cfg.indexers,
+        ReleaseTarget::Movie,
+        &ReleaseScoringContext {
+            accepted_titles: vec!["Shrek"],
+            original_language: Some("en"),
+            language_preference: Some(&fallback_pref),
+        },
+    );
+    assert!(pick_best_release(&fallback_res).is_some(), "non-strict mode should allow unmarked fallback");
+
+    // 4. Localized Spanish title + original English title both match release titles
+    let dark_knight = vec![make_rel("dk", "The.Dark.Knight.2008.1080p.BluRay.x265", 50)];
+    let localized_res = score_releases_with_context(
+        dark_knight,
+        &cfg.indexers,
+        ReleaseTarget::Movie,
+        &ReleaseScoringContext {
+            accepted_titles: vec!["El Caballero Oscuro", "The Dark Knight"],
+            original_language: Some("en"),
+            language_preference: Some(&default_pref),
+        },
+    );
+    assert!(pick_best_release(&localized_res).is_some());
+}
+
+#[tokio::test]
+async fn per_movie_and_tv_language_overrides_persist_and_drive_auto_grab() {
+    use mediarr::services::languages::MediaLanguageOverride;
+
+    let prowlarr = MockServer::start().await;
+    let qbit = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "guid": "orig-en",
+                "title": "Spirited.Away.2001.1080p.BluRay.JAPANESE.x265",
+                "indexer": "Idx",
+                "indexerId": 1,
+                "size": 4500000000i64,
+                "seeders": 120,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:111111"
+            },
+            {
+                "guid": "dub-es",
+                "title": "Spirited.Away.2001.1080p.BluRay.Castellano.x265",
+                "indexer": "Idx",
+                "indexerId": 1,
+                "size": 4500000000i64,
+                "seeders": 30,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:222222"
+            }
+        ])))
+        .mount(&prowlarr)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/auth/login"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&qbit)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/add"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&qbit)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.indexers.prowlarr.url = prowlarr.uri();
+    cfg.indexers.prowlarr.api_key = "prow-key".into();
+    cfg.downloads.qbittorrent.url = qbit.uri();
+    cfg.media.languages.preferred = vec!["original".into(), "es-ES".into()];
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    let movie = media::upsert_movie(
+        &pool,
+        &media::UpsertMovie {
+            tmdb_id: 129,
+            imdb_id: Some("tt0245429".into()),
+            title: "Spirited Away".into(),
+            original_title: Some("千と千尋の神隠し".into()),
+            original_language: Some("ja".into()),
+            overview: String::new(),
+            release_date: Some("2001-07-20".into()),
+            year: Some(2001),
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: Some(125),
+        },
+    )
+    .await
+    .unwrap();
+
+    // Override this specific movie to prefer Castellano dub over original Japanese
+    media::update_movie_language_override(
+        &pool,
+        movie.id,
+        &MediaLanguageOverride {
+            preferred: Some(vec!["es-ES".into(), "original".into()]),
+            prefer_dual_audio: Some(true),
+            strict: Some(false),
+        },
+    )
+    .await
+    .unwrap();
+
+    let reloaded = media::find_movie_by_id(&pool, movie.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        reloaded.language_override().preferred,
+        Some(vec!["es-ES".to_string(), "original".to_string()])
+    );
+
+    let grabbed = requests::auto_grab_movie(&state, &reloaded, None)
+        .await
+        .unwrap()
+        .expect("should auto-grab Castellano release");
+    assert!(
+        grabbed.title.contains("Castellano"),
+        "expected per-movie override to grab Castellano over Japanese, got {}",
+        grabbed.title
     );
 }

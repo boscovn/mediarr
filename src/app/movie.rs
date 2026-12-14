@@ -9,6 +9,7 @@ use topcoat::view::{View, class, view};
 
 use crate::components::{alert_box, app_shell, media_card};
 use crate::db::media;
+use crate::i18n::t;
 use crate::integrations::tmdb::{MediaKind, MediaSummary};
 use crate::services::auth::{require_admin, require_user};
 use crate::services::importer;
@@ -21,7 +22,7 @@ struct MoviesQuery {
     err: Option<String>,
 }
 
-#[page(with(Metadata::new().title("Movies — Mediarr")))]
+#[page(with(Metadata::new().title(t!(title_movies))))]
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let state: &AppState = context(cx);
@@ -58,6 +59,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     poster_path: m.poster_path,
                     backdrop_path: m.backdrop_path,
                     vote_average: 0.0,
+                    original_language: m.original_language,
                 },
                 status,
             )
@@ -65,11 +67,11 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         .collect();
 
     let tabs = [
-        ("all", "All"),
-        ("available", "Available"),
-        ("downloading", "Downloading"),
-        ("requested", "Requested"),
-        ("failed", "Failed"),
+        ("all", t!(media_all).resolve(cx).into_owned()),
+        ("available", t!(status_available).resolve(cx).into_owned()),
+        ("downloading", t!(status_downloading).resolve(cx).into_owned()),
+        ("requested", t!(status_requested).resolve(cx).into_owned()),
+        ("failed", t!(status_failed).resolve(cx).into_owned()),
     ];
 
     Ok(view! {
@@ -80,11 +82,11 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 <div class="flex flex-wrap items-center justify-between gap-4">
                     <div>
                         <div class="flex items-baseline gap-2.5">
-                            <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">"Movies"</h1>
+                            <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">(t!(nav_movies))</h1>
                             <span class="font-mono text-xs tabular-nums text-zinc-500">(movie_cards.len())</span>
                         </div>
                         <p class="mt-1 text-sm text-zinc-400">
-                            "Tracked movies across your configured library folder."
+                            (t!(movies_subtitle))
                         </p>
                     </div>
 
@@ -94,7 +96,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 type="submit"
                                 class="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
                             >
-                                "Scan Libraries"
+                                (t!(library_scan_button))
                             </button>
                         </form>
                     }
@@ -131,13 +133,13 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     <div class="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-12 text-center">
                         <p class="text-sm text-zinc-400">
                             if status_filter == "all" {
-                                "No movies tracked yet. Request a movie from Discover to get started."
+                                (t!(movies_empty_all))
                             } else {
-                                "No movies match this status filter."
+                                (t!(movies_empty_filtered))
                             }
                         </p>
                         <a href=(href!(crate::app::discover)) class="mt-2.5 inline-block text-sm font-medium text-zinc-200 hover:text-white">
-                            "Browse Discover →"
+                            (t!(media_browse_discover)) " →"
                         </a>
                     </div>
                 } else {
@@ -160,10 +162,11 @@ pub async fn scan(cx: &Cx) -> Result<SeeOther> {
 
     match importer::scan_libraries(&state.db, &state.config.media).await {
         Ok(summary) => {
-            let msg = format!(
-                "Library scan complete: {} movie(s) and {} episode(s) matched.",
-                summary.movies_matched, summary.episodes_matched
-            );
+            let msg = t!(
+                library_scan_done,
+                movies: summary.movies_matched,
+                episodes: summary.episodes_matched
+            ).resolve(cx).into_owned();
             Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
         }
         Err(err) => Ok(see_other(format!(

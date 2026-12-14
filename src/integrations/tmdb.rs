@@ -38,6 +38,7 @@ pub struct MediaSummary {
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
     pub vote_average: f64,
+    pub original_language: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -56,6 +57,8 @@ pub struct MovieDetails {
     pub id: i64,
     pub title: String,
     pub original_title: Option<String>,
+    #[serde(default)]
+    pub original_language: Option<String>,
     #[serde(default)]
     pub overview: String,
     pub release_date: Option<String>,
@@ -101,6 +104,10 @@ pub struct TvSeasonSummary {
 pub struct TvDetails {
     pub id: i64,
     pub name: String,
+    #[serde(default)]
+    pub original_name: Option<String>,
+    #[serde(default)]
+    pub original_language: Option<String>,
     #[serde(default)]
     pub overview: String,
     pub first_air_date: Option<String>,
@@ -179,6 +186,8 @@ struct RawMultiItem {
     backdrop_path: Option<String>,
     #[serde(default)]
     vote_average: f64,
+    #[serde(default)]
+    original_language: Option<String>,
 }
 
 impl TmdbClient {
@@ -211,7 +220,11 @@ impl TmdbClient {
         self.poster_url(path, "w1280")
     }
 
-    fn build_get(&self, endpoint: &str, extra_params: &[(&str, String)]) -> anyhow::Result<reqwest::RequestBuilder> {
+    fn build_get(
+        &self,
+        endpoint: &str,
+        extra_params: &[(&str, String)],
+    ) -> anyhow::Result<reqwest::RequestBuilder> {
         if !self.is_configured() {
             bail!("TMDB API key is not configured in config.toml ([metadata.tmdb].api_key)");
         }
@@ -407,6 +420,7 @@ fn map_item(item: RawMultiItem, forced_kind: Option<MediaKind>) -> Option<MediaS
         poster_path: item.poster_path,
         backdrop_path: item.backdrop_path,
         vote_average: item.vote_average,
+        original_language: item.original_language,
     })
 }
 

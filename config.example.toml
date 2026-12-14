@@ -21,6 +21,18 @@ import_mode = "hardlink"
 # remote_download_prefix = "/downloads"
 # local_download_prefix = "/mnt/nas/downloads"
 
+[media.languages]
+# Ordered audio/dub language preference for movie and TV release scoring.
+# "original" dynamically resolves to each title's TMDB original language (e.g. "ja", "ko", "en", "es").
+# Supports regional Spanish dub distinction: "es-ES" (Castellano), "es-419" (Latino), or "es" (any Spanish).
+# Admins can override these defaults per individual movie or TV show from its detail page.
+preferred = ["original", "es-ES", "en"]
+# Award a scoring bonus to Dual/Multi audio releases matching your preferred languages.
+prefer_dual_audio = true
+# When false (default), explicitly unwanted dubs (e.g. French/Russian) are rejected while
+# unmarked/original releases remain allowed as fallback. When true, auto-grab requires a preferred match.
+strict = false
+
 [auth]
 # Enable local email/password login. Set to false if using Authelia/OIDC exclusively.
 local_enabled = true

@@ -203,7 +203,10 @@ pub async fn list_requests(
 
     qb.push(" ORDER BY r.created_at DESC, r.id DESC");
 
-    let rows = qb.build_query_as::<MediaRequestView>().fetch_all(pool).await?;
+    let rows = qb
+        .build_query_as::<MediaRequestView>()
+        .fetch_all(pool)
+        .await?;
     Ok(rows)
 }
 
@@ -330,11 +333,10 @@ pub async fn delete_request(pool: &SqlitePool, request_id: i64) -> anyhow::Resul
 }
 
 pub async fn count_for_movie(pool: &SqlitePool, movie_id: i64) -> anyhow::Result<i64> {
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM media_requests WHERE movie_id = ?")
-            .bind(movie_id)
-            .fetch_one(pool)
-            .await?;
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_requests WHERE movie_id = ?")
+        .bind(movie_id)
+        .fetch_one(pool)
+        .await?;
     Ok(count)
 }
 
@@ -369,11 +371,10 @@ pub async fn list_tv_show_ids_for_user(
 }
 
 pub async fn count_for_tv_show(pool: &SqlitePool, tv_show_id: i64) -> anyhow::Result<i64> {
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM media_requests WHERE tv_show_id = ?")
-            .bind(tv_show_id)
-            .fetch_one(pool)
-            .await?;
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_requests WHERE tv_show_id = ?")
+        .bind(tv_show_id)
+        .fetch_one(pool)
+        .await?;
     Ok(count)
 }
 
