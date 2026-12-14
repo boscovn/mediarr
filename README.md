@@ -95,3 +95,7 @@ identity_providers:
           - groups
         token_endpoint_auth_method: client_secret_basic
 ```
+
+## License
+
+Licensed under the [MIT License](LICENSE).

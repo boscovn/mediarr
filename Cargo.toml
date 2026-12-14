@@ -2,6 +2,7 @@
 name = "mediarr"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 description = "Self-hosted media manager and request portal built with Rust and Tokio Topcoat"
 
 [dependencies]
