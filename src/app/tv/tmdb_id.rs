@@ -1,0 +1,775 @@
+use std::collections::HashMap;
+
+use serde::Deserialize;
+use topcoat::Result;
+use topcoat::context::{Cx, context};
+use topcoat::metadata::Metadata;
+use topcoat::router::content::Form;
+use topcoat::router::error::{SeeOther, see_other};
+use topcoat::router::request::Bytes;
+use topcoat::router::{href, module_param, page, query_params, route};
+use topcoat::runtime::{Signal, shard, signal};
+use topcoat::view::{View, class, view};
+
+use crate::components::{alert_box, app_shell, status_badge};
+use crate::db::media::{self, Episode, UpsertEpisode, UpsertSeason, UpsertTvShow};
+use crate::db::requests::EpisodeRef;
+use crate::integrations::tmdb::TvSeasonDetails;
+use crate::services::auth::{require_admin, require_user};
+use crate::services::requests::{self, GrabTarget};
+use crate::services::scorer::{ScoredRelease, format_bytes};
+use crate::state::AppState;
+
+module_param!(pub tmdb_id: i64 else bad_request);
+
+#[query_params]
+struct TvQuery {
+    msg: Option<String>,
+    err: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct GrabTvForm {
+    pub season_number: i32,
+    #[serde(default)]
+    pub episode_number: i32,
+    pub title: String,
+    pub indexer: String,
+    pub download_url: String,
+    #[serde(default)]
+    pub info_hash: String,
+    #[serde(default)]
+    pub size_bytes: i64,
+}
+
+#[page(with(Metadata::new().title("Series — Mediarr")))]
+pub async fn page(cx: &Cx) -> Result<impl View> {
+    let user = require_user(cx).await?;
+    let id = *tmdb_id(cx)?;
+    let state: &AppState = context(cx);
+
+    let q = query_params::<TvQuery>(cx).ok();
+    let msg = q.and_then(|q| q.msg.clone());
+    let err_msg = q.and_then(|q| q.err.clone());
+
+    let local_show = media::find_tv_show_by_tmdb(&state.db, id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
+    let local_seasons = match local_show.as_ref() {
+        Some(show) => media::list_seasons(&state.db, show.id)
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+
+    let season_status_map: HashMap<i32, String> = local_seasons
+        .iter()
+        .map(|s| (s.season_number, s.status.clone()))
+        .collect();
+
+    let tmdb_show = state.tmdb.tv_details(id).await;
+    let default_season = tmdb_show
+        .as_ref()
+        .ok()
+        .and_then(|s| {
+            s.seasons
+                .iter()
+                .find(|sn| sn.season_number > 0)
+                .map(|sn| sn.season_number)
+        })
+        .unwrap_or(1);
+
+    let active_season = signal(cx, move || default_season);
+    let search_season = signal(cx, || 0i32);
+    let search_episode = signal(cx, || 0i32);
+
+    Ok(view! {
+        app_shell(
+            user: &user,
+            active: "tv",
+            match tmdb_show {
+                Err(err) => {
+                    let err_text = format!("Failed to load series from TMDB: {err}");
+                    <div class="space-y-4">
+                        alert_box(kind: "error", message: &err_text)
+                        <a href=(href!(crate::app::discover)) class="text-sm text-zinc-300 hover:text-white">"← Back to Discover"</a>
+                    </div>
+                }
+                Ok(show) => {
+                    let poster = state.tmdb.poster_url(show.poster_path.as_deref(), "w500");
+                    let backdrop = state.tmdb.backdrop_url(show.backdrop_path.as_deref());
+                    let year = show.year();
+                    let regular_seasons: Vec<_> = show
+                        .seasons
+                        .iter()
+                        .filter(|s| s.season_number > 0)
+                        .collect();
+                    let all_seasons_available = !regular_seasons.is_empty()
+                        && regular_seasons.iter().all(|s| {
+                            season_status_map.get(&s.season_number).map(String::as_str)
+                                == Some("available")
+                        });
+
+                    <div class="space-y-6">
+                        if let Some(m) = msg {
+                            alert_box(kind: "success", message: &m)
+                        }
+                        if let Some(e) = err_msg {
+                            alert_box(kind: "error", message: &e)
+                        }
+
+                        <section class="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900">
+                            if let Some(bg) = backdrop {
+                                <div class="absolute inset-0">
+                                    <img src=(bg) alt="" class="h-full w-full object-cover opacity-35">
+                                    <div class="absolute inset-0 bg-gradient-to-r from-zinc-950 via-zinc-950/90 to-zinc-950/45"></div>
+                                    <div class="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/35 to-transparent"></div>
+                                </div>
+                            }
+
+                            <div class="relative flex flex-col gap-6 p-6 md:flex-row md:items-end md:p-8">
+                                <div class="w-36 shrink-0 overflow-hidden rounded-xl bg-zinc-900 ring-1 ring-white/10 shadow-xl shadow-black/50 md:w-44">
+                                    if let Some(p) = poster {
+                                        <img src=(p) alt=(&show.name) class="aspect-[2/3] w-full object-cover">
+                                    } else {
+                                        <div class="flex aspect-[2/3] items-center justify-center text-xs text-zinc-500">"No poster"</div>
+                                    }
+                                </div>
+
+                                <div class="flex flex-1 flex-col justify-between space-y-4">
+                                    <div class="space-y-2.5">
+                                        <div class="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+                                            <span class="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-200">"Series"</span>
+                                            if let Some(ref ls) = local_show {
+                                                status_badge(status: &ls.status)
+                                            }
+                                            if let Some(y) = year {
+                                                <span class="font-mono tabular-nums text-zinc-300">(y)</span>
+                                            }
+                                            <span class="text-zinc-600">"·"</span>
+                                            <span class="font-mono tabular-nums">
+                                                (show.number_of_seasons) " season(s)"
+                                            </span>
+                                            if show.vote_average > 0.0 {
+                                                <span class="text-zinc-600">"·"</span>
+                                                <span class="font-mono font-medium tabular-nums text-zinc-200">(format!("★ {:.1}", show.vote_average))</span>
+                                            }
+                                        </div>
+
+                                        <h1 class="text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+                                            (&show.name)
+                                        </h1>
+
+                                        if !show.genres.is_empty() {
+                                            <div class="flex flex-wrap gap-1.5 pt-0.5">
+                                                for g in &show.genres {
+                                                    <span class="rounded-md border border-zinc-800 bg-zinc-950/60 px-2.5 py-0.5 text-xs text-zinc-300">
+                                                        (&g.name)
+                                                    </span>
+                                                }
+                                            </div>
+                                        }
+
+                                        <p class="max-w-3xl text-sm leading-relaxed text-zinc-300">
+                                            if show.overview.is_empty() {
+                                                "No synopsis available."
+                                            } else {
+                                                (&show.overview)
+                                            }
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
+
+                        <section class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5 sm:p-6">
+                            <div class="border-b border-zinc-800/80 pb-3">
+                                <h2 class="text-base font-semibold tracking-tight text-zinc-100">"Request Seasons"</h2>
+                                <p class="mt-0.5 text-xs text-zinc-400">
+                                    "Request whole seasons below, or select individual episodes in the episode list."
+                                </p>
+                            </div>
+
+                            <form
+                                method="POST"
+                                action=(href!(request_tv, tmdb_id: id))
+                                class="mt-4 space-y-4"
+                            >
+                                <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                                    for s in &regular_seasons {
+                                        let season_status = season_status_map
+                                            .get(&s.season_number)
+                                            .map(String::as_str);
+                                        let is_available = season_status == Some("available");
+                                        <label class=(class!(
+                                            "flex items-center justify-between gap-3 rounded-lg border border-zinc-800/90 bg-zinc-950/60 px-3.5 py-3 transition",
+                                            "cursor-not-allowed opacity-60" if is_available
+                                            else "cursor-pointer hover:border-zinc-700"
+                                        ))>
+                                            <div class="flex items-center gap-3">
+                                                <input
+                                                    type="checkbox"
+                                                    name="season"
+                                                    value=(s.season_number)
+                                                    checked=(!is_available)
+                                                    disabled=(is_available)
+                                                    class="h-4 w-4 rounded border-zinc-700 bg-zinc-900 accent-zinc-100 disabled:opacity-35"
+                                                >
+                                                <div>
+                                                    <div class="text-sm font-medium text-zinc-100">
+                                                        if s.name.is_empty() {
+                                                            "Season " (s.season_number)
+                                                        } else {
+                                                            (&s.name)
+                                                        }
+                                                    </div>
+                                                    <div class="font-mono text-xs tabular-nums text-zinc-500">
+                                                        (s.episode_count) " episodes"
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            if let Some(st) = season_status {
+                                                status_badge(status: st)
+                                            }
+                                        </label>
+                                    }
+                                </div>
+
+                                <div class="flex flex-wrap items-center gap-2.5">
+                                    <input
+                                        type="text"
+                                        name="note"
+                                        placeholder="Optional note..."
+                                        disabled=(all_seasons_available)
+                                        class="h-9 w-full max-w-sm rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-600 disabled:opacity-45"
+                                    >
+                                    <button
+                                        type="submit"
+                                        disabled=(all_seasons_available)
+                                        class="h-9 rounded-lg bg-zinc-100 px-4 text-sm font-medium text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45"
+                                    >
+                                        if all_seasons_available {
+                                            "All Seasons Available"
+                                        } else if user.can_auto_approve_tv() {
+                                            "Request Seasons & Auto-Grab"
+                                        } else {
+                                            "Request Selected Seasons"
+                                        }
+                                    </button>
+                                </div>
+                            </form>
+                        </section>
+
+                        if !regular_seasons.is_empty() {
+                            <section class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5 sm:p-6">
+                                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 pb-4">
+                                    <h2 class="text-base font-semibold tracking-tight text-zinc-100">"Episodes"</h2>
+                                    <div class="flex flex-wrap gap-1.5">
+                                        for s in &regular_seasons {
+                                            let snum = s.season_number;
+                                            <button
+                                                type="button"
+                                                @click=$(|_e| active_season.set(snum))
+                                                :class=$(if active_season.get() == snum {
+                                                    "rounded-lg bg-zinc-100 px-3 py-1 text-xs font-medium text-zinc-950 transition"
+                                                } else {
+                                                    "rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100"
+                                                })
+                                            >
+                                                "S" (s.season_number)
+                                            </button>
+                                        }
+                                    </div>
+                                </div>
+
+                                tv_season_episodes_shard(
+                                    tmdb_id: id,
+                                    season: $(active_season.get()),
+                                    search_season: search_season.clone(),
+                                    search_episode: search_episode.clone(),
+                                )
+                            </section>
+                        }
+
+                        if user.is_admin() {
+                            tv_releases_shard(
+                                tmdb_id: id,
+                                season: $(search_season.get()),
+                                episode: $(search_episode.get()),
+                            )
+                        }
+                    </div>
+                }
+            }
+        )
+    })
+}
+
+#[shard]
+async fn tv_season_episodes_shard(
+    cx: &Cx,
+    tmdb_id: i64,
+    season: i32,
+    search_season: Signal<i32>,
+    search_episode: Signal<i32>,
+) -> Result<impl View> {
+    let user = require_user(cx).await?;
+    let state: &AppState = context(cx);
+
+    let season_details: std::result::Result<TvSeasonDetails, String> = state
+        .tmdb
+        .season_details(tmdb_id, season)
+        .await
+        .map_err(|e| format!("Failed to load Season {season} episodes from TMDB: {e}"));
+
+    let local_episodes: HashMap<i32, Episode> = match media::find_tv_show_by_tmdb(&state.db, tmdb_id)
+        .await
+        .ok()
+        .flatten()
+    {
+        Some(show) => media::list_episodes(&state.db, show.id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e.season_number == season)
+            .map(|e| (e.episode_number, e))
+            .collect(),
+        None => HashMap::new(),
+    };
+
+    Ok(view! {
+        match season_details {
+            Err(err) => {
+                alert_box(kind: "error", message: &err)
+            }
+            Ok(sd) => {
+                <div class="space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                        <div class="text-sm font-medium text-zinc-200">
+                            if sd.name.is_empty() {
+                                "Season " (season)
+                            } else {
+                                (&sd.name)
+                            }
+                            <span class="ml-2 font-mono text-xs tabular-nums text-zinc-500">
+                                (sd.episodes.len()) " episodes"
+                            </span>
+                        </div>
+                        if user.is_admin() {
+                            <button
+                                type="button"
+                                @click=$(|_e| {
+                                    search_season.set(season);
+                                    search_episode.set(0i32);
+                                })
+                                class="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 hover:bg-zinc-800 hover:text-white"
+                            >
+                                (format!("Search Whole Season (S{season:02})"))
+                            </button>
+                        }
+                    </div>
+
+                    <form
+                        method="POST"
+                        action=(href!(request_tv, tmdb_id: tmdb_id))
+                        class="space-y-4"
+                    >
+                        <div class="divide-y divide-zinc-800/70 rounded-lg border border-zinc-800/80 bg-zinc-950/70">
+                            for ep in &sd.episodes {
+                                let ep_num = ep.episode_number;
+                                let local = local_episodes.get(&ep_num);
+                                let local_status = local.map(|e| e.status.as_str());
+                                let is_available = local_status == Some("available");
+                                let ep_code = format!("S{:02}E{:02}", ep.season_number, ep_num);
+                                let ep_value = format!("{}:{}", ep.season_number, ep_num);
+
+                                <div class="flex flex-col gap-3 px-4 py-3 transition hover:bg-zinc-900/60 sm:flex-row sm:items-center sm:justify-between">
+                                    <label class="flex min-w-0 flex-1 cursor-pointer items-start gap-3">
+                                        <input
+                                            type="checkbox"
+                                            name="episode"
+                                            value=(ep_value)
+                                            disabled=(is_available)
+                                            class="mt-1 h-4 w-4 rounded border-zinc-700 bg-zinc-900 accent-zinc-100 disabled:opacity-35"
+                                        >
+                                        <div class="min-w-0 flex-1">
+                                            <div class="flex flex-wrap items-center gap-2">
+                                                <span class="font-mono text-xs font-medium tabular-nums text-zinc-400">
+                                                    (&ep_code)
+                                                </span>
+                                                <span class="text-sm font-medium text-zinc-100">
+                                                    if ep.name.is_empty() {
+                                                        "Episode " (ep_num)
+                                                    } else {
+                                                        (&ep.name)
+                                                    }
+                                                </span>
+                                                if let Some(ref air) = ep.air_date {
+                                                    if !air.is_empty() {
+                                                        <span class="font-mono text-[11px] tabular-nums text-zinc-500">(air)</span>
+                                                    }
+                                                }
+                                            </div>
+                                            if !ep.overview.is_empty() {
+                                                <p class="mt-1 line-clamp-2 text-xs leading-relaxed text-zinc-400">(&ep.overview)</p>
+                                            }
+                                            if let Some(local_ep) = local {
+                                                if let Some(ref file_path) = local_ep.file_path {
+                                                    <div class="mt-1 truncate font-mono text-[11px] text-emerald-400/80">(file_path)</div>
+                                                }
+                                            }
+                                        </div>
+                                    </label>
+
+                                    <div class="flex shrink-0 items-center gap-2 pl-7 sm:pl-0">
+                                        if let Some(st) = local_status {
+                                            status_badge(status: st)
+                                        }
+                                        if user.is_admin() {
+                                            <button
+                                                type="button"
+                                                @click=$(|_e| {
+                                                    search_season.set(season);
+                                                    search_episode.set(ep_num);
+                                                })
+                                                class="rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 font-mono text-[11px] text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
+                                            >
+                                                "Search " (&ep_code)
+                                            </button>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-2.5">
+                            <input
+                                type="text"
+                                name="note"
+                                placeholder="Optional note for selected episodes..."
+                                class="h-9 w-full max-w-sm rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-600"
+                            >
+                            <button
+                                type="submit"
+                                class="h-9 rounded-lg bg-zinc-100 px-4 text-sm font-medium text-zinc-950 transition hover:bg-white"
+                            >
+                                if user.can_auto_approve_tv() {
+                                    "Request Episodes & Auto-Grab"
+                                } else {
+                                    "Request Selected Episodes"
+                                }
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            }
+        }
+    })
+}
+
+#[route(POST "./request")]
+pub async fn request_tv(cx: &Cx, raw: Bytes) -> Result<SeeOther> {
+    let user = require_user(cx).await?;
+    let id = *tmdb_id(cx)?;
+    let state: &AppState = context(cx);
+
+    let body_str = String::from_utf8_lossy(&raw);
+    let mut seasons = Vec::new();
+    let mut episodes = Vec::new();
+    let mut note: Option<String> = None;
+
+    for pair in body_str.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            let key = urlencoding::decode(k).unwrap_or_default();
+            let plus_fixed = v.replace('+', " ");
+            let val = urlencoding::decode(&plus_fixed).unwrap_or_default();
+            if key == "season"
+                && let Ok(num) = val.parse::<i32>()
+            {
+                seasons.push(num);
+            } else if key == "episode"
+                && let Some((s_str, e_str)) = val.split_once(':')
+                && let (Ok(season), Ok(episode)) = (s_str.parse::<i32>(), e_str.parse::<i32>())
+            {
+                episodes.push(EpisodeRef { season, episode });
+            } else if key == "note" && !val.trim().is_empty() {
+                note = Some(val.into_owned());
+            }
+        }
+    }
+
+    let base = href!(page, tmdb_id: id).resolve(cx);
+    if seasons.is_empty() && episodes.is_empty() {
+        return Ok(see_other(format!(
+            "{base}?err={}",
+            urlencoding::encode("Please select at least one season or episode to request")
+        )));
+    }
+
+    match requests::request_tv_selection(state, &user, id, seasons, episodes, note).await {
+        Ok(req) => {
+            let text = match req.status.as_str() {
+                "downloading" => "TV request auto-approved and sent to qBittorrent!",
+                "approved" => "TV request auto-approved. Grab releases manually below if needed.",
+                _ => "TV request submitted and is awaiting admin approval.",
+            };
+            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(text))))
+        }
+        Err(err) => Ok(see_other(format!(
+            "{base}?err={}",
+            urlencoding::encode(&err.to_string())
+        ))),
+    }
+}
+
+#[route(POST "./grab")]
+pub async fn grab_tv(cx: &Cx, Form(form): Form<GrabTvForm>) -> Result<SeeOther> {
+    let _admin = require_admin(cx).await?;
+    let id = *tmdb_id(cx)?;
+    let state: &AppState = context(cx);
+
+    let base = href!(page, tmdb_id: id).resolve(cx);
+
+    let show = match media::find_tv_show_by_tmdb(&state.db, id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?
+    {
+        Some(s) => s,
+        None => {
+            let details = state
+                .tmdb
+                .tv_details(id)
+                .await
+                .map_err(topcoat::Error::from_anyhow)?;
+            media::upsert_tv_show(
+                &state.db,
+                &UpsertTvShow {
+                    tmdb_id: details.id,
+                    imdb_id: details.imdb_id(),
+                    title: details.name.clone(),
+                    overview: details.overview.clone(),
+                    first_air_date: details.first_air_date.clone(),
+                    year: details.year(),
+                    poster_path: details.poster_path.clone(),
+                    backdrop_path: details.backdrop_path.clone(),
+                    show_status: details.status.clone(),
+                },
+            )
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+        }
+    };
+
+    let ep_num = if form.episode_number > 0 {
+        Some(form.episode_number)
+    } else {
+        None
+    };
+
+    if let Ok(sd) = state.tmdb.season_details(id, form.season_number).await {
+        let season_row = media::upsert_season(
+            &state.db,
+            &UpsertSeason {
+                tv_show_id: show.id,
+                season_number: sd.season_number,
+                name: sd.name,
+                overview: sd.overview,
+                poster_path: sd.poster_path,
+                air_date: sd.air_date,
+                episode_count: sd.episodes.len() as i32,
+                monitored: ep_num.is_none(),
+            },
+        )
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
+
+        for ep in sd.episodes {
+            let monitored = ep_num.is_none() || ep_num == Some(ep.episode_number);
+            let _ = media::upsert_episode(
+                &state.db,
+                &UpsertEpisode {
+                    tv_show_id: show.id,
+                    season_id: season_row.id,
+                    season_number: ep.season_number,
+                    episode_number: ep.episode_number,
+                    title: ep.name,
+                    overview: ep.overview,
+                    air_date: ep.air_date,
+                    still_path: ep.still_path,
+                    monitored,
+                },
+            )
+            .await;
+        }
+    }
+
+    let info_hash = if form.info_hash.trim().is_empty() {
+        None
+    } else {
+        Some(form.info_hash.as_str())
+    };
+
+    let target = GrabTarget {
+        media_type: "tv".to_string(),
+        movie_id: None,
+        tv_show_id: Some(show.id),
+        season_number: Some(form.season_number),
+        episode_number: ep_num,
+        request_id: None,
+    };
+
+    match requests::grab_release(
+        state,
+        target,
+        &form.title,
+        &form.indexer,
+        info_hash,
+        &form.download_url,
+        form.size_bytes,
+    )
+    .await
+    {
+        Ok(dl) => Ok(see_other(format!(
+            "{base}?msg={}",
+            urlencoding::encode(&format!("Sent '{}' to qBittorrent", dl.title))
+        ))),
+        Err(err) => Ok(see_other(format!(
+            "{base}?err={}",
+            urlencoding::encode(&err.to_string())
+        ))),
+    }
+}
+
+#[shard]
+async fn tv_releases_shard(cx: &Cx, tmdb_id: i64, season: i32, episode: i32) -> Result<impl View> {
+    let _admin = require_admin(cx).await?;
+
+    let ep_opt = if episode > 0 { Some(episode) } else { None };
+
+    let payload: Option<(String, std::result::Result<Vec<ScoredRelease>, String>)> = if season <= 0
+    {
+        None
+    } else {
+        let state: &AppState = context(cx);
+        match state.tmdb.tv_details(tmdb_id).await {
+            Ok(details) => {
+                let res = requests::search_tv_releases(
+                    state,
+                    &details.name,
+                    season,
+                    ep_opt,
+                    details.imdb_id().as_deref(),
+                )
+                .await
+                .map_err(|e| format!("Prowlarr search failed: {e:#}"));
+                Some((details.name, res))
+            }
+            Err(err) => Some((
+                format!("TMDB #{tmdb_id}"),
+                Err(format!("TMDB lookup failed: {err}")),
+            )),
+        }
+    };
+
+    let heading_target = match ep_opt {
+        Some(ep) => format!("S{season:02}E{ep:02} · Episode"),
+        None => format!("Season {season} · Full Season"),
+    };
+
+    Ok(view! {
+        if let Some((show_name, releases)) = payload {
+            <section class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5">
+                <div class="border-b border-zinc-800/80 pb-3">
+                    <h2 class="text-base font-semibold tracking-tight text-zinc-100">
+                        (&show_name) " — " (&heading_target)
+                    </h2>
+                    <p class="mt-0.5 text-xs text-zinc-400">
+                        "Torrent-only Prowlarr results ranked by config.toml scoring rules and seeders."
+                    </p>
+                </div>
+
+                match releases {
+                    Err(err) => {
+                        alert_box(kind: "error", message: &err)
+                    }
+                    Ok(_list) if _list.is_empty() => {
+                        <p class="py-3 text-sm text-zinc-400">"No torrent releases found on Prowlarr for this query."</p>
+                    }
+                    Ok(list) => {
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-left text-sm">
+                                <thead class="border-b border-zinc-800 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                                    <tr>
+                                        <th class="py-2.5 pr-4">"Release"</th>
+                                        <th class="px-3 py-2.5">"Indexer"</th>
+                                        <th class="px-3 py-2.5">"Size"</th>
+                                        <th class="px-3 py-2.5">"Seeds"</th>
+                                        <th class="px-3 py-2.5">"Score"</th>
+                                        <th class="py-2.5 pl-3 text-right">"Action"</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-zinc-800/60">
+                                    for scored in list.iter().take(40) {
+                                        let grab_ep = if scored.meta.is_season_pack {
+                                            0
+                                        } else {
+                                            ep_opt.or(scored.meta.episode).unwrap_or(0)
+                                        };
+                                        <tr class="transition hover:bg-zinc-900/80">
+                                            <td class="py-3 pr-4">
+                                                <div class="text-sm font-medium text-zinc-100">(&scored.release.title)</div>
+                                                <div class="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
+                                                    if scored.meta.is_multi_season {
+                                                        <span class="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300">"Multi-Season"</span>
+                                                    } else if scored.meta.is_season_pack {
+                                                        <span class="rounded bg-zinc-100/10 px-1.5 py-0.5 text-zinc-200">"Season Pack"</span>
+                                                    } else if let (Some(s), Some(e)) = (scored.meta.season, scored.meta.episode) {
+                                                        <span class="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-sky-300">
+                                                            (format!("S{s:02}E{e:02}"))
+                                                        </span>
+                                                    }
+                                                    if let Some(ref res_tag) = scored.meta.resolution {
+                                                        <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">(res_tag)</span>
+                                                    }
+                                                    if let Some(ref codec) = scored.meta.codec {
+                                                        <span class="rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-zinc-400">(codec)</span>
+                                                    }
+                                                    if scored.rejected {
+                                                        <span class="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300">"Rejected"</span>
+                                                    }
+                                                </div>
+                                            </td>
+                                            <td class="whitespace-nowrap px-3 py-3 text-xs text-zinc-400">(&scored.release.indexer)</td>
+                                            <td class="whitespace-nowrap px-3 py-3 font-mono text-xs tabular-nums text-zinc-300">(format_bytes(scored.release.size))</td>
+                                            <td class="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums text-emerald-400">(scored.release.seeder_count())</td>
+                                            <td class="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums text-zinc-200">(scored.score)</td>
+                                            <td class="whitespace-nowrap py-3 pl-3 text-right">
+                                                if let Some(dl_url) = scored.release.preferred_download_link() {
+                                                    <form method="POST" action=(href!(grab_tv, tmdb_id: tmdb_id))>
+                                                        <input type="hidden" name="season_number" value=(season)>
+                                                        <input type="hidden" name="episode_number" value=(grab_ep)>
+                                                        <input type="hidden" name="title" value=(&scored.release.title)>
+                                                        <input type="hidden" name="indexer" value=(&scored.release.indexer)>
+                                                        <input type="hidden" name="download_url" value=(dl_url)>
+                                                        <input type="hidden" name="info_hash" value=(scored.release.info_hash.as_deref().unwrap_or(""))>
+                                                        <input type="hidden" name="size_bytes" value=(scored.release.size)>
+                                                        <button
+                                                            type="submit"
+                                                            class="rounded-md bg-zinc-100 px-3 py-1 text-xs font-medium text-zinc-950 transition hover:bg-white"
+                                                        >
+                                                            "Grab"
+                                                        </button>
+                                                    </form>
+                                                }
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                }
+            </section>
+        }
+    })
+}

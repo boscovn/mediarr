@@ -1,0 +1,1502 @@
+use std::fs;
+
+use mediarr::config::{Config, ImportMode, MediaConfig};
+use mediarr::db::{self, downloads, media, requests as db_requests, users};
+use mediarr::db::requests::EpisodeRef;
+use mediarr::integrations::prowlarr::{ProwlarrClient, ProwlarrRelease, TorrentPayload};
+use mediarr::integrations::qbittorrent::QbittorrentClient;
+use mediarr::integrations::tmdb::{MediaKind, TmdbClient};
+use mediarr::services::auth::{authenticate, register_user};
+use mediarr::services::importer::{
+    import_download_with_min_bytes, map_download_path, parse_season_episode, sanitize_filename,
+    scan_libraries,
+};
+use mediarr::services::requests;
+use mediarr::services::scorer::{
+    ReleaseTarget, parse_release_title, pick_best_release, score_releases,
+    score_releases_for_target, score_releases_for_target_with_title,
+};
+use mediarr::services::worker;
+use mediarr::state::AppState;
+use tempfile::TempDir;
+use wiremock::matchers::{header, method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+#[test]
+fn config_example_parses_and_validates() {
+    let raw = include_str!("../config.example.toml");
+    let cfg = Config::parse_str(raw).expect("config.example.toml should parse cleanly");
+    assert_eq!(cfg.server.port, 3000);
+    assert_eq!(cfg.media.import_mode, ImportMode::Hardlink);
+    assert!(cfg.is_admin_email("ADMIN@example.com"));
+    assert!(!cfg.is_admin_email("other@example.com"));
+    assert!(!cfg.indexers.scoring_rules.is_empty());
+}
+
+#[test]
+fn config_rejects_partial_path_mapping() {
+    let raw = r#"
+[media]
+remote_download_prefix = "/downloads"
+"#;
+    let err = Config::parse_str(raw).unwrap_err();
+    assert!(err.to_string().contains("remote_download_prefix"));
+}
+
+#[test]
+fn release_parser_and_scorer_rank_and_reject_correctly() {
+    let cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+
+    let cam_meta = parse_release_title("Dune.Part.Two.2024.HDCAM.x264-BAD");
+    assert_eq!(cam_meta.source.as_deref(), Some("CAM/TS"));
+
+    let tv_pack = parse_release_title("Severance.S01.1080p.WEB-DL.HEVC-GROUP");
+    assert_eq!(tv_pack.season, Some(1));
+    assert_eq!(tv_pack.episode, None);
+    assert!(tv_pack.is_season_pack);
+    assert_eq!(tv_pack.resolution.as_deref(), Some("1080p"));
+    assert_eq!(tv_pack.codec.as_deref(), Some("HEVC"));
+
+    let ep = parse_release_title("Severance.S01E02.1080p.WEB-DL.x264");
+    assert_eq!(ep.season, Some(1));
+    assert_eq!(ep.episode, Some(2));
+    assert!(!ep.is_season_pack);
+
+    let releases = vec![
+        ProwlarrRelease {
+            guid: "1".into(),
+            title: "Dune.Part.Two.2024.HDCAM.1080p-BAD".into(),
+            indexer: "TestIdx".into(),
+            indexer_id: 1,
+            size: 1_500_000_000,
+            seeders: Some(500),
+            leechers: Some(10),
+            protocol: "torrent".into(),
+            download_url: Some("https://idx/1.torrent".into()),
+            magnet_url: None,
+            info_hash: None,
+            info_url: None,
+            publish_date: None,
+            indexer_flags: vec![],
+        },
+        ProwlarrRelease {
+            guid: "2".into(),
+            title: "Dune.Part.Two.2024.1080p.BluRay.x265-GOOD".into(),
+            indexer: "TestIdx".into(),
+            indexer_id: 1,
+            size: 8_000_000_000,
+            seeders: Some(45),
+            leechers: Some(5),
+            protocol: "torrent".into(),
+            download_url: None,
+            magnet_url: Some("magnet:?xt=urn:btih:abcdef".into()),
+            info_hash: Some("abcdef".into()),
+            info_url: None,
+            publish_date: None,
+            indexer_flags: vec![],
+        },
+        ProwlarrRelease {
+            guid: "3".into(),
+            title: "Dune.Part.Two.2024.720p.WEBRip-LOW".into(),
+            indexer: "TestIdx".into(),
+            indexer_id: 1,
+            size: 2_000_000_000,
+            seeders: Some(0),
+            leechers: Some(0),
+            protocol: "torrent".into(),
+            download_url: Some("https://idx/3.torrent".into()),
+            magnet_url: None,
+            info_hash: None,
+            info_url: None,
+            publish_date: None,
+            indexer_flags: vec![],
+        },
+    ];
+
+    let scored = score_releases(releases, &cfg.indexers, None);
+    let best = pick_best_release(&scored).expect("should pick valid release");
+    assert!(best.release.title.contains("BluRay.x265-GOOD"));
+    assert!(scored.iter().find(|r| r.release.guid == "1").unwrap().rejected);
+    assert!(scored.iter().find(|r| r.release.guid == "3").unwrap().rejected);
+}
+
+#[tokio::test]
+async fn prowlarr_filters_out_usenet_nzb_releases() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .and(header("X-Api-Key", "secret-key"))
+        .and(query_param("type", "movie"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "guid": "nzb-1",
+                "title": "Inception.2010.2160p.REMUX",
+                "indexer": "NZBgeek",
+                "indexerId": 1,
+                "size": 50000000000i64,
+                "protocol": "usenet",
+                "downloadUrl": "https://nzb.example/1.nzb"
+            },
+            {
+                "guid": "tor-1",
+                "title": "Inception.2010.1080p.BluRay.x265",
+                "indexer": "1337x",
+                "indexerId": 2,
+                "size": 4500000000i64,
+                "seeders": 80,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:123456"
+            }
+        ])))
+        .mount(&server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.indexers.prowlarr.url = server.uri();
+    cfg.indexers.prowlarr.api_key = "secret-key".into();
+
+    let client = ProwlarrClient::new(cfg.indexers.prowlarr).unwrap();
+    let results = client.search_movie("Inception", Some(2010), None).await.unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].guid, "tor-1");
+    assert!(results[0].is_torrent());
+}
+
+#[tokio::test]
+async fn prowlarr_handles_nullable_fields_and_mixed_indexer_flags() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .and(header("X-Api-Key", "secret-key"))
+        .and(header("Accept", "application/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "guid": null,
+                "title": "Dune.2021.1080p.WEB-DL.x265",
+                "indexer": null,
+                "indexerId": null,
+                "size": null,
+                "seeders": null,
+                "leechers": null,
+                "protocol": "torrent",
+                "downloadUrl": "https://idx.example/1.torrent",
+                "magnetUrl": null,
+                "indexerFlags": null
+            },
+            {
+                "guid": "tor-2",
+                "title": "Dune.2021.2160p.BluRay.x265",
+                "indexer": "TrackerB",
+                "indexerId": 5,
+                "size": 12000000000i64,
+                "seeders": 42,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:abcdef",
+                "indexerFlags": ["freeleech", 1, null]
+            }
+        ])))
+        .mount(&server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.indexers.prowlarr.url = server.uri();
+    cfg.indexers.prowlarr.api_key = "secret-key".into();
+
+    let client = ProwlarrClient::new(cfg.indexers.prowlarr).unwrap();
+    let results = client.search_movie("Dune", Some(2021), None).await.unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].guid, "");
+    assert!(results[0].indexer_flags.is_empty());
+    assert_eq!(results[1].indexer_flags, vec!["freeleech", "1"]);
+}
+
+#[tokio::test]
+async fn prowlarr_reports_sso_auth_block_and_html_redirects_clearly() {
+    // 1. Authelia-style 401 with Location header
+    let auth_401 = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .and(header("Accept", "application/json"))
+        .respond_with(
+            ResponseTemplate::new(401)
+                .insert_header("Content-Type", "text/html; charset=utf-8")
+                .insert_header("Location", "https://auth.example.com/?rd=https://prow.example.com"),
+        )
+        .mount(&auth_401)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/system/status"))
+        .and(header("Accept", "application/json"))
+        .respond_with(
+            ResponseTemplate::new(401)
+                .insert_header("Content-Type", "text/html; charset=utf-8")
+                .insert_header("Location", "https://auth.example.com/?rd=secret"),
+        )
+        .mount(&auth_401)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.indexers.prowlarr.url = auth_401.uri();
+    cfg.indexers.prowlarr.api_key = "secret-key".into();
+    let client_401 = ProwlarrClient::new(cfg.indexers.prowlarr.clone()).unwrap();
+
+    let err = client_401
+        .search_movie("Inception", Some(2010), None)
+        .await
+        .unwrap_err();
+    let err_msg = format!("{err:#}");
+    assert!(err_msg.contains("401"), "unexpected error: {err_msg}");
+    assert!(
+        err_msg.contains("https://auth.example.com/"),
+        "expected sanitized auth redirect host, got: {err_msg}"
+    );
+    assert!(!err_msg.contains("?rd="), "query string should be stripped: {err_msg}");
+
+    let health_401 = client_401.health_check().await;
+    assert!(!health_401.ok);
+    assert!(health_401.message.contains("401"));
+    assert!(health_401.message.contains("https://auth.example.com/"));
+
+    // 2. Proxy redirecting to a 200 OK HTML login page must NOT be reported healthy
+    let html_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Type", "text/html; charset=utf-8")
+                .set_body_string("<!doctype html><html><body>Authelia Login</body></html>"),
+        )
+        .mount(&html_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/system/status"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Type", "text/html; charset=utf-8")
+                .set_body_string("<!doctype html><html><body>Authelia Login</body></html>"),
+        )
+        .mount(&html_server)
+        .await;
+
+    cfg.indexers.prowlarr.url = html_server.uri();
+    let client_html = ProwlarrClient::new(cfg.indexers.prowlarr).unwrap();
+
+    let html_err = client_html
+        .search_movie("Inception", Some(2010), None)
+        .await
+        .unwrap_err();
+    let html_err_msg = format!("{html_err:#}");
+    assert!(
+        html_err_msg.contains("HTML instead of JSON"),
+        "expected HTML diagnostic, got: {html_err_msg}"
+    );
+
+    let health_html = client_html.health_check().await;
+    assert!(
+        !health_html.ok,
+        "health_check must fail on 200 OK HTML login page"
+    );
+    assert!(health_html.message.contains("HTML instead of JSON"));
+}
+
+#[tokio::test]
+async fn qbittorrent_auto_reauthenticates_and_adds_torrent() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/auth/login"))
+        .respond_with(
+            ResponseTemplate::new(204)
+                .insert_header("Set-Cookie", "QBT_SID_8080=test-sid; Path=/"),
+        )
+        .mount(&server)
+        .await;
+
+    // First call without cookie returns 403; authenticated call returns 200 Ok.
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/add"))
+        .and(header("cookie", "QBT_SID_8080=test-sid"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/add"))
+        .respond_with(ResponseTemplate::new(403))
+        .with_priority(10)
+        .mount(&server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.downloads.qbittorrent.url = server.uri();
+    cfg.downloads.qbittorrent.username = "admin".into();
+    cfg.downloads.qbittorrent.password = "adminpass".into();
+
+    let client = QbittorrentClient::new(cfg.downloads.qbittorrent).unwrap();
+    client
+        .add_torrent_url("magnet:?xt=urn:btih:1234", "mediarr-movies", "mediarr-1")
+        .await
+        .expect("should login on 403 and retry add_torrent_url");
+}
+
+#[tokio::test]
+async fn tmdb_client_search_and_details_work_with_mock_server() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/search/multi"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [
+                {
+                    "id": 603,
+                    "media_type": "movie",
+                    "title": "The Matrix",
+                    "release_date": "1999-03-31",
+                    "overview": "A hacker learns the truth.",
+                    "poster_path": "/matrix.jpg",
+                    "vote_average": 8.7
+                },
+                {
+                    "id": 999,
+                    "media_type": "person",
+                    "name": "Keanu Reeves"
+                }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.metadata.tmdb.base_url = server.uri();
+    cfg.metadata.tmdb.api_key = "test-v3-key".into();
+
+    let client = TmdbClient::new(cfg.metadata.tmdb).unwrap();
+    let results = client.search_multi("matrix").await.unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].tmdb_id, 603);
+    assert_eq!(results[0].kind, MediaKind::Movie);
+    assert_eq!(results[0].year, Some(1999));
+}
+
+#[tokio::test]
+async fn user_roles_and_request_approval_workflow() {
+    let tmdb_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/movie/603"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 603,
+            "title": "The Matrix",
+            "overview": "Welcome to the real world.",
+            "release_date": "1999-03-31",
+            "runtime": 136,
+            "external_ids": { "imdb_id": "tt0133093" }
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.metadata.tmdb.base_url = tmdb_server.uri();
+    cfg.metadata.tmdb.api_key = "test-key".into();
+    cfg.indexers.prowlarr.api_key = String::new(); // skip actual grab
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool).unwrap();
+
+    // First user becomes admin automatically
+    let admin = register_user(&state, "first@local.test", "boss", "supersecret1", false)
+        .await
+        .unwrap();
+    assert!(admin.is_admin());
+    assert!(admin.can_auto_approve_movies());
+
+    // Second user is a regular user without auto-approve
+    let regular = register_user(&state, "bob@local.test", "bob", "supersecret2", false)
+        .await
+        .unwrap();
+    assert!(!regular.is_admin());
+    assert!(!regular.can_auto_approve_movies());
+
+    // Authentication works with email or username
+    assert!(authenticate(&state, "bob", "supersecret2").await.unwrap().is_some());
+    assert!(authenticate(&state, "bob@local.test", "wrongpass").await.unwrap().is_none());
+
+    // Regular user submits movie request -> pending
+    let req = requests::request_movie(&state, &regular, 603, Some("1080p please".into()))
+        .await
+        .unwrap();
+    assert_eq!(req.status, "pending");
+    assert_eq!(db_requests::count_pending(&state.db).await.unwrap(), 1);
+
+    // Admin approves request -> approved
+    requests::approve_request(&state, &admin, req.id, false)
+        .await
+        .unwrap();
+    let updated = db_requests::find_by_id(&state.db, req.id).await.unwrap().unwrap();
+    assert_eq!(updated.status, "approved");
+    assert_eq!(db_requests::count_pending(&state.db).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn importer_hardlinks_movie_and_tv_season_pack_with_jellyfin_naming() {
+    let tmp = TempDir::new().unwrap();
+    let dl_dir = tmp.path().join("downloads");
+    let movies_dir = tmp.path().join("movies");
+    let tv_dir = tmp.path().join("tv");
+    fs::create_dir_all(&dl_dir).unwrap();
+
+    let media_cfg = MediaConfig {
+        movie_directory: movies_dir.clone(),
+        tv_directory: tv_dir.clone(),
+        download_directory: dl_dir.clone(),
+        import_mode: ImportMode::Hardlink,
+        remote_download_prefix: Some("/remote/downloads".into()),
+        local_download_prefix: Some(dl_dir.clone()),
+    };
+
+    // Verify path mapping and filename helpers
+    assert_eq!(
+        map_download_path(&media_cfg, "/remote/downloads/foo"),
+        dl_dir.join("foo")
+    );
+    assert_eq!(sanitize_filename("Spider-Man: No Way Home?"), "Spider-Man No Way Home");
+    assert_eq!(parse_season_episode("Show.S02E05.1080p.mkv"), Some((2, 5)));
+    assert_eq!(parse_season_episode("Show.1x03.720p.mp4"), Some((1, 3)));
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let user = users::create_user(&pool, "a@b.c", "admin", "hash", "admin", true, true)
+        .await
+        .unwrap();
+
+    // --- Movie import ---
+    let movie = media::upsert_movie(
+        &pool,
+        &media::UpsertMovie {
+            tmdb_id: 603,
+            imdb_id: Some("tt0133093".into()),
+            title: "The Matrix".into(),
+            original_title: None,
+            overview: String::new(),
+            release_date: Some("1999-03-31".into()),
+            year: Some(1999),
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: Some(136),
+        },
+    )
+    .await
+    .unwrap();
+
+    let movie_req = db_requests::create_request(
+        &pool,
+        user.id,
+        "movie",
+        603,
+        Some(movie.id),
+        None,
+        None,
+        "downloading",
+        None,
+    )
+    .await
+    .unwrap();
+
+    let movie_dl_folder = dl_dir.join("The.Matrix.1999.1080p");
+    fs::create_dir_all(&movie_dl_folder).unwrap();
+    fs::write(movie_dl_folder.join("The.Matrix.1999.1080p.mkv"), vec![0u8; 2048]).unwrap();
+    fs::write(movie_dl_folder.join("The.Matrix.1999.1080p.en.srt"), b"1\n00:00:01,000 --> 00:00:02,000\nWake up").unwrap();
+    fs::write(movie_dl_folder.join("sample.mkv"), vec![0u8; 4096]).unwrap();
+
+    let dl = downloads::create_download(
+        &pool,
+        &downloads::NewDownload {
+            media_type: "movie".into(),
+            movie_id: Some(movie.id),
+            tv_show_id: None,
+            season_number: None,
+            episode_number: None,
+            request_id: Some(movie_req.id),
+            title: "The.Matrix.1999.1080p".into(),
+            indexer_name: "Test".into(),
+            info_hash: Some("abc".into()),
+            download_url: "magnet:?xt=urn:btih:abc".into(),
+            size_bytes: 2048,
+        },
+    )
+    .await
+    .unwrap();
+    downloads::update_progress(
+        &pool,
+        dl.id,
+        Some("abc"),
+        "uploading",
+        1.0,
+        Some("/remote/downloads/The.Matrix.1999.1080p"),
+        "completed",
+    )
+    .await
+    .unwrap();
+
+    let dl_ready = downloads::find_by_id(&pool, dl.id).await.unwrap().unwrap();
+    let summary = import_download_with_min_bytes(&pool, &media_cfg, &dl_ready, 100)
+        .await
+        .unwrap();
+    assert_eq!(summary.files_imported, 1);
+
+    let expected_movie = movies_dir.join("The Matrix (1999)/The Matrix (1999).mkv");
+    let expected_sub = movies_dir.join("The Matrix (1999)/The Matrix (1999).en.srt");
+    assert!(expected_movie.exists());
+    assert!(expected_sub.exists());
+
+    let movie_after = media::find_movie_by_id(&pool, movie.id).await.unwrap().unwrap();
+    assert_eq!(movie_after.status, "available");
+    let req_after = db_requests::find_by_id(&pool, movie_req.id).await.unwrap().unwrap();
+    assert_eq!(req_after.status, "available");
+
+    // --- TV season pack import ---
+    let show = media::upsert_tv_show(
+        &pool,
+        &media::UpsertTvShow {
+            tmdb_id: 95396,
+            imdb_id: None,
+            title: "Severance".into(),
+            overview: String::new(),
+            first_air_date: Some("2022-02-18".into()),
+            year: Some(2022),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: Some("Returning Series".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let season = media::upsert_season(
+        &pool,
+        &media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 1,
+            name: "Season 1".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: None,
+            episode_count: 2,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    for (ep_num, ep_title) in [(1, "Good News About Hell"), (2, "Half Loop")] {
+        media::upsert_episode(
+            &pool,
+            &media::UpsertEpisode {
+                tv_show_id: show.id,
+                season_id: season.id,
+                season_number: 1,
+                episode_number: ep_num,
+                title: ep_title.into(),
+                overview: String::new(),
+                air_date: None,
+                still_path: None,
+                monitored: true,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let tv_pack_dir = dl_dir.join("Severance.S01.1080p");
+    fs::create_dir_all(&tv_pack_dir).unwrap();
+    fs::write(tv_pack_dir.join("Severance.S01E01.1080p.mkv"), vec![0u8; 2048]).unwrap();
+    fs::write(tv_pack_dir.join("Severance.S01E02.1080p.mkv"), vec![0u8; 2048]).unwrap();
+
+    let tv_dl = downloads::create_download(
+        &pool,
+        &downloads::NewDownload {
+            media_type: "tv".into(),
+            movie_id: None,
+            tv_show_id: Some(show.id),
+            season_number: Some(1),
+            episode_number: None,
+            request_id: None,
+            title: "Severance.S01.1080p".into(),
+            indexer_name: "Test".into(),
+            info_hash: Some("def".into()),
+            download_url: "magnet:?xt=urn:btih:def".into(),
+            size_bytes: 4096,
+        },
+    )
+    .await
+    .unwrap();
+    downloads::update_progress(
+        &pool,
+        tv_dl.id,
+        Some("def"),
+        "uploading",
+        1.0,
+        Some(tv_pack_dir.to_str().unwrap()),
+        "completed",
+    )
+    .await
+    .unwrap();
+
+    let tv_dl_ready = downloads::find_by_id(&pool, tv_dl.id).await.unwrap().unwrap();
+    let tv_summary = import_download_with_min_bytes(&pool, &media_cfg, &tv_dl_ready, 100)
+        .await
+        .unwrap();
+    assert_eq!(tv_summary.files_imported, 2);
+    assert!(tv_dir.join("Severance (2022)/Season 01/Severance - S01E01 - Good News About Hell.mkv").exists());
+    assert!(tv_dir.join("Severance (2022)/Season 01/Severance - S01E02 - Half Loop.mkv").exists());
+
+    let show_after = media::find_tv_show_by_id(&pool, show.id).await.unwrap().unwrap();
+    assert_eq!(show_after.status, "available");
+
+    // Library scan helper works cleanly on existing folders
+    let scan = scan_libraries(&pool, &media_cfg).await.unwrap();
+    assert_eq!(scan.movies_matched, 0); // already available
+}
+
+#[test]
+fn scorer_distinguishes_individual_episodes_from_season_packs() {
+    let cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    let mk = |guid: &str, title: &str, seeds: i64| ProwlarrRelease {
+        guid: guid.into(),
+        title: title.into(),
+        indexer: "TestIdx".into(),
+        indexer_id: 1,
+        size: 1_500_000_000,
+        seeders: Some(seeds),
+        leechers: Some(2),
+        protocol: "torrent".into(),
+        download_url: Some(format!("https://idx/{guid}.torrent")),
+        magnet_url: None,
+        info_hash: None,
+        info_url: None,
+        publish_date: None,
+        indexer_flags: vec![],
+    };
+
+    let releases = vec![
+        mk("pack-s1", "Severance.S01.1080p.WEB-DL.x265", 100),
+        mk("ep-s1e2", "Severance.S01E02.1080p.WEB-DL.x265", 40),
+        mk("ep-s1e3", "Severance.S01E03.1080p.WEB-DL.x265", 80),
+        mk("pack-s2", "Severance.S02.1080p.WEB-DL.x265", 120),
+    ];
+
+    // Individual episode target picks S01E02 over S01 pack and rejects S01E03 / S02
+    let ep_scored = score_releases_for_target(
+        releases.clone(),
+        &cfg.indexers,
+        ReleaseTarget::TvEpisode {
+            season: 1,
+            episode: 2,
+        },
+    );
+    let ep_best = pick_best_release(&ep_scored).unwrap();
+    assert_eq!(ep_best.release.guid, "ep-s1e2");
+    assert!(ep_scored.iter().find(|r| r.release.guid == "ep-s1e3").unwrap().rejected);
+    assert!(ep_scored.iter().find(|r| r.release.guid == "pack-s2").unwrap().rejected);
+
+    // Whole season target picks S01 pack over S01E02 and rejects S02 pack
+    let season_scored =
+        score_releases_for_target(releases, &cfg.indexers, ReleaseTarget::TvSeason(1));
+    let season_best = pick_best_release(&season_scored).unwrap();
+    assert_eq!(season_best.release.guid, "pack-s1");
+    assert!(season_scored.iter().find(|r| r.release.guid == "pack-s2").unwrap().rejected);
+}
+
+#[tokio::test]
+async fn individual_episode_request_monitors_only_requested_episode_and_completes() {
+    let tmp = TempDir::new().unwrap();
+    let dl_dir = tmp.path().join("downloads");
+    let tv_dir = tmp.path().join("tv");
+    fs::create_dir_all(&dl_dir).unwrap();
+
+    let tmdb_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/tv/95396"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 95396,
+            "name": "Severance",
+            "overview": "Work-life balance taken literally.",
+            "first_air_date": "2022-02-18",
+            "number_of_seasons": 1,
+            "seasons": [
+                { "season_number": 1, "name": "Season 1", "episode_count": 2 }
+            ]
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/tv/95396/season/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "season_number": 1,
+            "name": "Season 1",
+            "episodes": [
+                { "season_number": 1, "episode_number": 1, "name": "Good News About Hell" },
+                { "season_number": 1, "episode_number": 2, "name": "Half Loop" }
+            ]
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.metadata.tmdb.base_url = tmdb_server.uri();
+    cfg.metadata.tmdb.api_key = "test-key".into();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.media.tv_directory = tv_dir.clone();
+    cfg.media.download_directory = dl_dir.clone();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg.clone(), pool.clone()).unwrap();
+
+    let admin = register_user(&state, "admin@test.local", "admin", "supersecret1", false)
+        .await
+        .unwrap();
+
+    // Request ONLY S01E02 (not the whole season)
+    let req = requests::request_tv_episodes(
+        &state,
+        &admin,
+        95396,
+        vec![EpisodeRef {
+            season: 1,
+            episode: 2,
+        }],
+        Some("Just episode 2".into()),
+    )
+    .await
+    .unwrap();
+
+    assert!(req.parsed_seasons().is_empty());
+    assert_eq!(
+        req.parsed_episodes(),
+        vec![EpisodeRef {
+            season: 1,
+            episode: 2
+        }]
+    );
+
+    let show = media::find_tv_show_by_tmdb(&pool, 95396).await.unwrap().unwrap();
+    let eps = media::list_episodes(&pool, show.id).await.unwrap();
+    assert_eq!(eps.len(), 2);
+    // S01E01 stays unmonitored; S01E02 is monitored/wanted
+    assert!(!eps[0].monitored);
+    assert_eq!(eps[0].status, "unmonitored");
+    assert!(eps[1].monitored);
+    assert_eq!(eps[1].status, "wanted");
+
+    // Simulate single-episode download completing and importing
+    let ep_file = dl_dir.join("Severance.S01E02.1080p.WEB-DL.mkv");
+    fs::write(&ep_file, vec![0u8; 2048]).unwrap();
+
+    let dl = downloads::create_download(
+        &pool,
+        &downloads::NewDownload {
+            media_type: "tv".into(),
+            movie_id: None,
+            tv_show_id: Some(show.id),
+            season_number: Some(1),
+            episode_number: Some(2),
+            request_id: Some(req.id),
+            title: "Severance.S01E02.1080p.WEB-DL".into(),
+            indexer_name: "Test".into(),
+            info_hash: Some("ep2hash".into()),
+            download_url: "magnet:?xt=urn:btih:ep2hash".into(),
+            size_bytes: 2048,
+        },
+    )
+    .await
+    .unwrap();
+    downloads::update_progress(
+        &pool,
+        dl.id,
+        Some("ep2hash"),
+        "uploading",
+        1.0,
+        Some(ep_file.to_str().unwrap()),
+        "completed",
+    )
+    .await
+    .unwrap();
+
+    let dl_ready = downloads::find_by_id(&pool, dl.id).await.unwrap().unwrap();
+    let summary = import_download_with_min_bytes(&pool, &cfg.media, &dl_ready, 100)
+        .await
+        .unwrap();
+    assert_eq!(summary.files_imported, 1);
+    assert!(tv_dir.join("Severance (2022)/Season 01/Severance - S01E02 - Half Loop.mkv").exists());
+
+    // The individual episode request is now `available`!
+    let req_after = db_requests::find_by_id(&pool, req.id).await.unwrap().unwrap();
+    assert_eq!(req_after.status, "available");
+}
+
+#[tokio::test]
+async fn prowlarr_resolve_download_handles_magnet_redirect_torrent_file_and_sso_html() {
+    let prowlarr_server = MockServer::start().await;
+    let qbit_server = MockServer::start().await;
+
+    // 1. Prowlarr /7/download redirecting to a magnet URI (e.g. YTS / public indexers)
+    Mock::given(method("GET"))
+        .and(path("/7/download"))
+        .and(header("x-api-key", "test-prowlarr-key"))
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "Location",
+            "magnet:?xt=urn:btih:198f19430f3c0418ca5164158c1f988d0329403a&dn=Un+Chien+Andalou",
+        ))
+        .mount(&prowlarr_server)
+        .await;
+
+    // 2. Prowlarr /8/download returning raw bencoded .torrent bytes
+    let fake_torrent = b"d8:announce25:http://tracker.test/annce4:infod4:name4:teste4:size1:0ee";
+    Mock::given(method("GET"))
+        .and(path("/8/download"))
+        .and(header("x-api-key", "test-prowlarr-key"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Type", "application/x-bittorrent")
+                .set_body_bytes(fake_torrent.as_slice()),
+        )
+        .mount(&prowlarr_server)
+        .await;
+
+    // 3. Prowlarr /9/download intercepted by an SSO login page
+    Mock::given(method("GET"))
+        .and(path("/9/download"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Type", "text/html; charset=utf-8")
+                .set_body_string("<!doctype html><html><body>Authelia Login</body></html>"),
+        )
+        .mount(&prowlarr_server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/add"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&qbit_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.indexers.prowlarr.url = prowlarr_server.uri();
+    cfg.indexers.prowlarr.api_key = "test-prowlarr-key".into();
+    cfg.downloads.qbittorrent.url = qbit_server.uri();
+
+    let prowlarr = ProwlarrClient::new(cfg.indexers.prowlarr).unwrap();
+    let qbit = QbittorrentClient::new(cfg.downloads.qbittorrent).unwrap();
+
+    let mag_payload = prowlarr
+        .resolve_download(
+            &format!("{}/7/download?apikey=secret", prowlarr_server.uri()),
+            "Un Chien Andalou",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        mag_payload,
+        TorrentPayload::Magnet(
+            "magnet:?xt=urn:btih:198f19430f3c0418ca5164158c1f988d0329403a&dn=Un+Chien+Andalou"
+                .into()
+        )
+    );
+
+    let file_payload = prowlarr
+        .resolve_download(
+            &format!("{}/8/download", prowlarr_server.uri()),
+            "Un Chien Andalou",
+        )
+        .await
+        .unwrap();
+    match file_payload {
+        TorrentPayload::TorrentFile { filename, bytes } => {
+            assert_eq!(filename, "Un Chien Andalou.torrent");
+            assert_eq!(bytes, fake_torrent);
+            qbit.add_torrent_file(&filename, &bytes, "mediarr-movies", "mediarr-8")
+                .await
+                .expect("multipart .torrent upload should succeed");
+        }
+        other => panic!("expected TorrentFile, got {other:?}"),
+    }
+
+    let html_err = prowlarr
+        .resolve_download(
+            &format!("{}/9/download", prowlarr_server.uri()),
+            "Blocked Release",
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        html_err.to_string().contains("HTML instead of a .torrent file"),
+        "expected HTML diagnostic, got: {html_err}"
+    );
+}
+
+#[tokio::test]
+async fn worker_marks_missing_qbittorrent_download_as_failed_and_reconciles_movie() {
+    let qbit_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/torrents/info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .mount(&qbit_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.downloads.qbittorrent.url = qbit_server.uri();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    let user = users::create_user(&pool, "a@b.c", "admin", "hash", "admin", true, true)
+        .await
+        .unwrap();
+    let movie = media::upsert_movie(
+        &pool,
+        &media::UpsertMovie {
+            tmdb_id: 626,
+            imdb_id: Some("tt0020530".into()),
+            title: "Un Chien Andalou".into(),
+            original_title: None,
+            overview: String::new(),
+            release_date: Some("1929-06-06".into()),
+            year: Some(1929),
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: Some(16),
+        },
+    )
+    .await
+    .unwrap();
+    media::update_movie_status(&pool, movie.id, "downloading", None)
+        .await
+        .unwrap();
+
+    let req = db_requests::create_request(
+        &pool,
+        user.id,
+        "movie",
+        626,
+        Some(movie.id),
+        None,
+        None,
+        "downloading",
+        None,
+    )
+    .await
+    .unwrap();
+
+    let dl = downloads::create_download(
+        &pool,
+        &downloads::NewDownload {
+            media_type: "movie".into(),
+            movie_id: Some(movie.id),
+            tv_show_id: None,
+            season_number: None,
+            episode_number: None,
+            request_id: Some(req.id),
+            title: "Un chien andalou (1929) 1080p".into(),
+            indexer_name: "YTS".into(),
+            info_hash: Some("198f19430f3c0418ca5164158c1f988d0329403a".into()),
+            download_url: "https://prow.example/7/download".into(),
+            size_bytes: 250_000_000,
+        },
+    )
+    .await
+    .unwrap();
+    downloads::update_status(&pool, dl.id, "downloading", None)
+        .await
+        .unwrap();
+
+    // With 0s grace period, worker marks the missing torrent failed and reconciles movie & request
+    worker::sync_downloads_once_with_grace(&state, 0)
+        .await
+        .unwrap();
+
+    let dl_after = downloads::find_by_id(&pool, dl.id).await.unwrap().unwrap();
+    assert_eq!(dl_after.status, "failed");
+    assert!(
+        dl_after
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("Torrent not found in qBittorrent")
+    );
+
+    let movie_after = media::find_movie_by_id(&pool, movie.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(movie_after.status, "failed");
+
+    let req_after = db_requests::find_by_id(&pool, req.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(req_after.status, "failed");
+}
+
+#[tokio::test]
+async fn cancel_request_cleans_up_orphaned_media_but_preserves_available_items() {
+    let cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    let admin = users::create_user(&pool, "a@b.c", "admin", "hash", "admin", true, true)
+        .await
+        .unwrap();
+
+    // 1. Orphaned TV show (requested, no downloads/files) is deleted when its sole request is cancelled
+    let show = media::upsert_tv_show(
+        &pool,
+        &media::UpsertTvShow {
+            tmdb_id: 124364,
+            imdb_id: None,
+            title: "FROM".into(),
+            overview: String::new(),
+            first_air_date: Some("2022-02-20".into()),
+            year: Some(2022),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: None,
+        },
+    )
+    .await
+    .unwrap();
+    let season = media::upsert_season(
+        &pool,
+        &media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 1,
+            name: "Season 1".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: None,
+            episode_count: 1,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    media::upsert_episode(
+        &pool,
+        &media::UpsertEpisode {
+            tv_show_id: show.id,
+            season_id: season.id,
+            season_number: 1,
+            episode_number: 1,
+            title: "Pilot".into(),
+            overview: String::new(),
+            air_date: None,
+            still_path: None,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let tv_req = db_requests::create_request(
+        &pool,
+        admin.id,
+        "tv",
+        124364,
+        None,
+        Some(show.id),
+        Some(&[1]),
+        "pending",
+        None,
+    )
+    .await
+    .unwrap();
+
+    requests::cancel_request(&state, &admin, tv_req.id)
+        .await
+        .unwrap();
+    assert!(media::find_tv_show_by_id(&pool, show.id).await.unwrap().is_none());
+    assert!(media::list_seasons(&pool, show.id).await.unwrap().is_empty());
+    assert!(media::list_episodes(&pool, show.id).await.unwrap().is_empty());
+
+    // 2. Available movie is preserved even when its request is deleted
+    let movie = media::upsert_movie(
+        &pool,
+        &media::UpsertMovie {
+            tmdb_id: 626,
+            imdb_id: None,
+            title: "Un Chien Andalou".into(),
+            original_title: None,
+            overview: String::new(),
+            release_date: Some("1929-06-06".into()),
+            year: Some(1929),
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: Some(16),
+        },
+    )
+    .await
+    .unwrap();
+    media::update_movie_status(
+        &pool,
+        movie.id,
+        "available",
+        Some("/movies/Un Chien Andalou.mp4"),
+    )
+    .await
+    .unwrap();
+
+    let movie_req = db_requests::create_request(
+        &pool,
+        admin.id,
+        "movie",
+        626,
+        Some(movie.id),
+        None,
+        None,
+        "available",
+        None,
+    )
+    .await
+    .unwrap();
+
+    requests::cancel_request(&state, &admin, movie_req.id)
+        .await
+        .unwrap();
+    assert!(media::find_movie_by_id(&pool, movie.id).await.unwrap().is_some());
+}
+
+#[test]
+fn scorer_handles_multi_season_packs_spaced_codecs_and_title_mismatch() {
+    let cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+
+    // 1. Space-separated H 264 / H 265 codec detection
+    let h264_spaced = parse_release_title(
+        "Smiling Friends S01E01 Desmonds Big Day Out 1080p AMZN WEB-DL DDP5 1 H 264-Kitsune",
+    );
+    assert_eq!(h264_spaced.codec.as_deref(), Some("H264"));
+    assert_eq!(h264_spaced.season, Some(1));
+    assert_eq!(h264_spaced.episode, Some(1));
+    assert!(!h264_spaced.is_multi_season);
+
+    let h265_spaced = parse_release_title("Show S01E02 1080p WEB-DL H 265-GRP");
+    assert_eq!(h265_spaced.codec.as_deref(), Some("HEVC"));
+
+    // 2. Multi-season pack detection (`S01 S03`, `S01-S03`, `Complete Series`)
+    let multi_space = parse_release_title(
+        "Smiling Friends (2020) S01 S03 (1080p Mixed x265 10bit EAC3 5.1 Celdra) [QxR]",
+    );
+    assert!(multi_space.is_season_pack);
+    assert!(multi_space.is_multi_season);
+    assert_eq!(multi_space.season, Some(1));
+    assert_eq!(multi_space.season_end, Some(3));
+
+    let multi_range = parse_release_title("Smiling.Friends.S01-S03.1080p.WEB-DL.x264");
+    assert!(multi_range.is_multi_season);
+    assert_eq!(multi_range.season, Some(1));
+    assert_eq!(multi_range.season_end, Some(3));
+
+    let complete_series = parse_release_title("Smiling Friends Complete Series 1080p WEB-DL");
+    assert!(complete_series.is_multi_season);
+    assert!(complete_series.is_season_pack);
+
+    let single_s1 = parse_release_title("Smiling.Friends.S01.COMPLETE.720p.WEBRip.x264-GalaxyTV");
+    assert!(single_s1.is_season_pack);
+    assert!(!single_s1.is_multi_season);
+    assert_eq!(single_s1.season, Some(1));
+
+    let mk = |guid: &str, title: &str, seeds: i64| ProwlarrRelease {
+        guid: guid.into(),
+        title: title.into(),
+        indexer: "TestIdx".into(),
+        indexer_id: 1,
+        size: 1_000_000_000,
+        seeders: Some(seeds),
+        leechers: Some(1),
+        protocol: "torrent".into(),
+        download_url: Some(format!("https://idx/{guid}.torrent")),
+        magnet_url: None,
+        info_hash: None,
+        info_url: None,
+        publish_date: None,
+        indexer_flags: vec![],
+    };
+
+    // Single-season S01 pack outranks higher-seeded multi-season S01 S03 pack
+    let s1_scored = score_releases_for_target_with_title(
+        vec![
+            mk(
+                "multi",
+                "Smiling Friends (2020) S01 S03 (1080p Mixed x265 10bit EAC3 5.1 Celdra) [QxR]",
+                200,
+            ),
+            mk(
+                "s1-only",
+                "Smiling Friends S01 1080p WEBRip x265",
+                80,
+            ),
+        ],
+        &cfg.indexers,
+        ReleaseTarget::TvSeason(1),
+        Some("Smiling Friends"),
+    );
+    assert_eq!(pick_best_release(&s1_scored).unwrap().release.guid, "s1-only");
+    assert!(s1_scored[0].score > s1_scored[1].score);
+
+    // Multi-season S01-S03 pack is rejected when searching Season 4
+    let s4_scored = score_releases_for_target_with_title(
+        vec![mk(
+            "multi",
+            "Smiling Friends (2020) S01 S03 1080p x265",
+            200,
+        )],
+        &cfg.indexers,
+        ReleaseTarget::TvSeason(4),
+        Some("Smiling Friends"),
+    );
+    assert!(s4_scored[0].rejected);
+
+    // 3. Unrelated show title (`A Killer Among Friends`) is rejected for `Smiling Friends`
+    let ep_scored = score_releases_for_target_with_title(
+        vec![
+            mk(
+                "wrong-show",
+                "A Killer Among Friends S01E02 Your Smiles and Your Lies 1080p AMZN WEB-DL H 264",
+                500,
+            ),
+            mk(
+                "right-show",
+                "Smiling Friends S01E02 Mr Frog 1080p AMZN WEB-DL DDP5 1 H 264-Kitsune",
+                25,
+            ),
+        ],
+        &cfg.indexers,
+        ReleaseTarget::TvEpisode {
+            season: 1,
+            episode: 2,
+        },
+        Some("Smiling Friends"),
+    );
+    assert_eq!(pick_best_release(&ep_scored).unwrap().release.guid, "right-show");
+    assert!(
+        ep_scored
+            .iter()
+            .find(|r| r.release.guid == "wrong-show")
+            .unwrap()
+            .rejected
+    );
+}
+
+#[tokio::test]
+async fn declining_or_canceling_tv_request_reconciles_unmonitored_episodes() {
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.indexers.prowlarr.api_key = String::new();
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    let admin = users::create_user(&pool, "a@test.local", "admin", "hash", "admin", true, true)
+        .await
+        .unwrap();
+    let member = users::create_user(&pool, "m@test.local", "member", "hash", "user", false, false)
+        .await
+        .unwrap();
+
+    let show = media::upsert_tv_show(
+        &pool,
+        &media::UpsertTvShow {
+            tmdb_id: 126506,
+            imdb_id: None,
+            title: "Smiling Friends".into(),
+            overview: String::new(),
+            first_air_date: Some("2020-04-01".into()),
+            year: Some(2020),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: Some("Returning Series".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let s2 = media::upsert_season(
+        &pool,
+        &media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 2,
+            name: "Season 2".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: None,
+            episode_count: 3,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    for ep_num in 1..=3 {
+        media::upsert_episode(
+            &pool,
+            &media::UpsertEpisode {
+                tv_show_id: show.id,
+                season_id: s2.id,
+                season_number: 2,
+                episode_number: ep_num,
+                title: format!("Ep {ep_num}"),
+                overview: String::new(),
+                air_date: None,
+                still_path: None,
+                monitored: true,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    // S02E01 is already available; S02E02 & S02E03 were only wanted because of the pending S02 request
+    media::mark_episode_available(&pool, show.id, 2, 1, "/tv/s02e01.mkv")
+        .await
+        .unwrap();
+    let pending_s2 = db_requests::create_request(
+        &pool,
+        member.id,
+        "tv",
+        126506,
+        None,
+        Some(show.id),
+        Some(&[2]),
+        "pending",
+        None,
+    )
+    .await
+    .unwrap();
+
+    requests::decline_request(&state, &admin, pending_s2.id, None)
+        .await
+        .unwrap();
+
+    let eps = media::list_episodes(&pool, show.id).await.unwrap();
+    assert_eq!(eps[0].status, "available");
+    assert_eq!(eps[1].status, "unmonitored");
+    assert!(!eps[1].monitored);
+    assert_eq!(eps[2].status, "unmonitored");
+    assert!(!eps[2].monitored);
+    let seasons = media::list_seasons(&pool, show.id).await.unwrap();
+    assert!(!seasons[0].monitored);
+    assert_eq!(seasons[0].status, "partial");
+}
+
+#[tokio::test]
+async fn season_pack_import_missing_an_episode_reverts_missing_episode_from_downloading() {
+    let tmp = TempDir::new().unwrap();
+    let dl_dir = tmp.path().join("downloads");
+    let tv_dir = tmp.path().join("tv");
+    fs::create_dir_all(&dl_dir).unwrap();
+
+    let media_cfg = MediaConfig {
+        movie_directory: tmp.path().join("movies"),
+        tv_directory: tv_dir.clone(),
+        download_directory: dl_dir.clone(),
+        import_mode: ImportMode::Hardlink,
+        remote_download_prefix: None,
+        local_download_prefix: None,
+    };
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let show = media::upsert_tv_show(
+        &pool,
+        &media::UpsertTvShow {
+            tmdb_id: 126506,
+            imdb_id: None,
+            title: "Smiling Friends".into(),
+            overview: String::new(),
+            first_air_date: Some("2020-04-01".into()),
+            year: Some(2020),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: None,
+        },
+    )
+    .await
+    .unwrap();
+    let s1 = media::upsert_season(
+        &pool,
+        &media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 1,
+            name: "Season 1".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: None,
+            episode_count: 3,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    for ep_num in 1..=3 {
+        media::upsert_episode(
+            &pool,
+            &media::UpsertEpisode {
+                tv_show_id: show.id,
+                season_id: s1.id,
+                season_number: 1,
+                episode_number: ep_num,
+                title: format!("Episode {ep_num}"),
+                overview: String::new(),
+                air_date: None,
+                still_path: None,
+                monitored: true,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    media::mark_season_episodes_downloading(&pool, show.id, 1, None)
+        .await
+        .unwrap();
+
+    // Pack only contains S01E01 and S01E02 (omits S01E03)
+    let pack_dir = dl_dir.join("Smiling.Friends.S01.720p");
+    fs::create_dir_all(&pack_dir).unwrap();
+    fs::write(pack_dir.join("Smiling.Friends.S01E01.720p.mkv"), vec![0u8; 2048]).unwrap();
+    fs::write(pack_dir.join("Smiling.Friends.S01E02.720p.mkv"), vec![0u8; 2048]).unwrap();
+
+    let dl = downloads::create_download(
+        &pool,
+        &downloads::NewDownload {
+            media_type: "tv".into(),
+            movie_id: None,
+            tv_show_id: Some(show.id),
+            season_number: Some(1),
+            episode_number: None,
+            request_id: None,
+            title: "Smiling.Friends.S01.720p".into(),
+            indexer_name: "Test".into(),
+            info_hash: Some("packhash".into()),
+            download_url: "magnet:?xt=urn:btih:packhash".into(),
+            size_bytes: 4096,
+        },
+    )
+    .await
+    .unwrap();
+    downloads::update_progress(
+        &pool,
+        dl.id,
+        Some("packhash"),
+        "uploading",
+        1.0,
+        Some(pack_dir.to_str().unwrap()),
+        "completed",
+    )
+    .await
+    .unwrap();
+
+    let dl_ready = downloads::find_by_id(&pool, dl.id).await.unwrap().unwrap();
+    let summary = import_download_with_min_bytes(&pool, &media_cfg, &dl_ready, 100)
+        .await
+        .unwrap();
+    assert_eq!(summary.files_imported, 2);
+
+    let eps = media::list_episodes(&pool, show.id).await.unwrap();
+    assert_eq!(eps[0].status, "available");
+    assert_eq!(eps[1].status, "available");
+    assert_eq!(
+        eps[2].status, "wanted",
+        "episode omitted from completed season pack should revert from downloading to wanted"
+    );
+}

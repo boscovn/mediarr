@@ -1,0 +1,25 @@
+{
+  "mediarr-session-status": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./hooks/session-start.sh",
+        "timeout": 5
+      }
+    ]
+  },
+  "mediarr-safety-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/safety-guard.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

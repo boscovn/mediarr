@@ -1,0 +1,356 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use mediarr::app;
+use mediarr::config::Config;
+use mediarr::db::{self, users};
+use mediarr::state::AppState;
+use reqwest::StatusCode;
+use reqwest::cookie::Jar;
+use reqwest::redirect::Policy;
+use tokio::net::TcpListener;
+use wiremock::matchers::{header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+async fn spawn_test_app() -> (String, tokio::task::JoinHandle<()>) {
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.auth.secure_cookies = false;
+    cfg.metadata.tmdb.api_key = String::new();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.downloads.qbittorrent.url = String::new();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool).unwrap();
+    let router = app::build_router(state, None);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    (format!("http://{addr}"), handle)
+}
+
+#[tokio::test]
+async fn ssr_auth_flow_and_rbac_guards_work_end_to_end() {
+    let (base, server_handle) = spawn_test_app().await;
+
+    let jar = Arc::new(Jar::default());
+    let client = reqwest::Client::builder()
+        .cookie_provider(jar)
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    // 1. Unauthenticated GET / redirects to /login
+    let resp = client.get(format!("{base}/")).send().await.unwrap();
+    assert!(
+        resp.status().is_redirection(),
+        "expected redirect from /, got {}",
+        resp.status()
+    );
+    let loc = resp
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(loc.contains("/login"), "expected redirect to /login, got {loc}");
+
+    // 2. GET /login and /register render SSR HTML
+    let login_resp = client.get(format!("{base}/login")).send().await.unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let login_html = login_resp.text().await.unwrap();
+    assert!(login_html.contains("Mediarr"));
+    assert!(login_html.contains("First-time setup"));
+
+    let reg_resp = client.get(format!("{base}/register")).send().await.unwrap();
+    assert_eq!(reg_resp.status(), StatusCode::OK);
+    let reg_html = reg_resp.text().await.unwrap();
+    assert!(reg_html.contains("Create Admin Account"));
+
+    // 3. Register first user -> becomes Admin, sets session cookie, redirects to /
+    let post_reg = client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "admin@test.local"),
+            ("username", "adminuser"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(post_reg.status(), StatusCode::SEE_OTHER);
+
+    // 4. Authenticated admin can access all SSR pages
+    for path in ["/", "/movie", "/tv", "/requests", "/library", "/activity", "/admin/users", "/admin/status"] {
+        let r = client.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(
+            r.status(),
+            StatusCode::OK,
+            "expected 200 OK for admin GET {path}"
+        );
+        let body = r.text().await.unwrap();
+        assert!(body.contains("<!DOCTYPE html>"), "expected HTML on {path}");
+        assert!(body.contains("adminuser"), "expected username in nav on {path}");
+        assert!(body.contains("rel=\"icon\""), "expected inline favicon on {path}");
+        assert!(body.contains("id=\"global-search\""), "expected named search input on {path}");
+        assert!(body.contains("href=\"/library\""), "expected Library link in nav on {path}");
+        if path == "/requests" {
+            assert!(
+                body.contains("status=partially_available"),
+                "expected Partial filter tab on /requests"
+            );
+        }
+    }
+
+    // 5. Second client registers a regular user -> blocked (403) from /admin/users
+    let user_jar = Arc::new(Jar::default());
+    let user_client = reqwest::Client::builder()
+        .cookie_provider(user_jar)
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    let reg_user = user_client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "bob@test.local"),
+            ("username", "bobuser"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_user.status(), StatusCode::SEE_OTHER);
+
+    let discover_ok = user_client.get(format!("{base}/")).send().await.unwrap();
+    assert_eq!(discover_ok.status(), StatusCode::OK);
+
+    let admin_denied = user_client
+        .get(format!("{base}/admin/users"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(admin_denied.status(), StatusCode::FORBIDDEN);
+
+    server_handle.abort();
+}
+
+fn make_unsigned_jwt(payload: &serde_json::Value) -> String {
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
+    let body = URL_SAFE_NO_PAD.encode(serde_json::to_vec(payload).unwrap());
+    format!("{header}.{body}.fakesig")
+}
+
+fn parse_query_map(url: &str) -> HashMap<String, String> {
+    let query = url.split_once('?').map(|(_, q)| q).unwrap_or("");
+    query
+        .split('&')
+        .filter_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            let key = urlencoding::decode(k).ok()?.into_owned();
+            let val = urlencoding::decode(v).ok()?.into_owned();
+            Some((key, val))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn oidc_authelia_lldap_group_mapping_and_auto_redirect_work_end_to_end() {
+    let oidc_server = MockServer::start().await;
+    let issuer = oidc_server.uri();
+
+    // Mock OIDC Discovery (/.well-known/openid-configuration)
+    Mock::given(method("GET"))
+        .and(path("/.well-known/openid-configuration"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{issuer}/api/oidc/authorization"),
+            "token_endpoint": format!("{issuer}/api/oidc/token"),
+            "userinfo_endpoint": format!("{issuer}/api/oidc/userinfo"),
+            "end_session_endpoint": format!("{issuer}/logout")
+        })))
+        .mount(&oidc_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.auth.local_enabled = false;
+    cfg.auth.secure_cookies = false;
+    cfg.auth.admin_emails = vec![];
+    cfg.auth.oidc.enabled = true;
+    cfg.auth.oidc.display_name = "Authelia".into();
+    cfg.auth.oidc.issuer_url = issuer.clone();
+    cfg.auth.oidc.client_id = "mediarr".into();
+    cfg.auth.oidc.client_secret = "super-secret".into();
+    cfg.auth.oidc.auto_redirect = true;
+    cfg.auth.oidc.admin_groups = vec!["lldap_admin".into()];
+    cfg.auth.oidc.auto_approve_movie_groups = vec!["movie_vip".into()];
+    cfg.auth.oidc.auto_approve_tv_groups = vec!["tv_vip".into()];
+    cfg.metadata.tmdb.api_key = String::new();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.downloads.qbittorrent.url = String::new();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    cfg.server.base_url = base.clone();
+
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+    let router = app::build_router(state, None);
+    let server_handle = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    let jar = Arc::new(Jar::default());
+    let client = reqwest::Client::builder()
+        .cookie_provider(jar)
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    // 1. GET /login auto-redirects straight to /auth/oidc/login
+    let login_redir = client.get(format!("{base}/login")).send().await.unwrap();
+    assert_eq!(login_redir.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        login_redir.headers().get("location").unwrap().to_str().unwrap(),
+        "/auth/oidc/login"
+    );
+
+    // 2. GET /auth/oidc/login redirects to Authelia with PKCE S256, state, nonce, and groups scope
+    let oidc_start = client
+        .get(format!("{base}/auth/oidc/login"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(oidc_start.status(), StatusCode::SEE_OTHER);
+    let auth_url = oidc_start
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(auth_url.starts_with(&format!("{issuer}/api/oidc/authorization")));
+
+    let params = parse_query_map(&auth_url);
+    assert_eq!(params.get("code_challenge_method").map(String::as_str), Some("S256"));
+    assert!(params.get("scope").unwrap().contains("groups"));
+    let state_param = params.get("state").unwrap().clone();
+    let nonce_param = params.get("nonce").unwrap().clone();
+
+    // 3. Mount token + userinfo mocks returning LLDAP admin group
+    let id_token = make_unsigned_jwt(&serde_json::json!({
+        "iss": issuer,
+        "aud": "mediarr",
+        "sub": "oidc-sub-admin-1",
+        "nonce": nonce_param,
+        "exp": chrono::Utc::now().timestamp() + 3600
+    }));
+
+    Mock::given(method("POST"))
+        .and(path("/api/oidc/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "mock-access-admin",
+            "id_token": id_token,
+            "token_type": "Bearer"
+        })))
+        .mount(&oidc_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/oidc/userinfo"))
+        .and(header("authorization", "Bearer mock-access-admin"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "sub": "oidc-sub-admin-1",
+            "email": "bosco@home.lan",
+            "preferred_username": "bosco",
+            "groups": ["lldap_admin"]
+        })))
+        .mount(&oidc_server)
+        .await;
+
+    // 4. Complete callback -> provisions Admin user & sets session cookie
+    let cb_resp = client
+        .get(format!(
+            "{base}/auth/oidc/callback?code=authcode123&state={}",
+            urlencoding::encode(&state_param)
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cb_resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(cb_resp.headers().get("location").unwrap().to_str().unwrap(), "/");
+
+    let db_user = users::find_by_oidc_subject(&pool, "oidc-sub-admin-1")
+        .await
+        .unwrap()
+        .expect("OIDC user should be provisioned");
+    assert_eq!(db_user.username, "bosco");
+    assert!(db_user.is_admin());
+    assert!(db_user.can_auto_approve_movies());
+    assert!(db_user.can_auto_approve_tv());
+
+    // Admin can load /admin/status and sees OIDC Only (Authelia)
+    let status_resp = client
+        .get(format!("{base}/admin/status"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(status_resp.status(), StatusCode::OK);
+    let status_html = status_resp.text().await.unwrap();
+    assert!(status_html.contains("OIDC Only (Authelia)"));
+    assert!(status_html.contains("Connected (Authelia"));
+
+    // 5. Replaying the same single-use state fails
+    let replay = client
+        .get(format!(
+            "{base}/auth/oidc/callback?code=authcode123&state={}",
+            urlencoding::encode(&state_param)
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), StatusCode::SEE_OTHER);
+    assert!(
+        replay
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("error=")
+    );
+
+    // 6. Second non-admin OIDC user in `movie_vip` group gets movie auto-approve only & 403 on admin
+    let oidc_server_2 = MockServer::start().await;
+    drop(oidc_server_2);
+    let (role, auto_m, auto_t) = mediarr::services::oidc::resolve_permissions(
+        &Config::parse_str(
+            r#"
+[auth]
+local_enabled = false
+[auth.oidc]
+enabled = true
+issuer_url = "https://auth.example.com"
+client_id = "mediarr"
+admin_groups = ["lldap_admin"]
+auto_approve_movie_groups = ["movie_vip"]
+auto_approve_tv_groups = ["tv_vip"]
+"#,
+        )
+        .unwrap(),
+        "alice@home.lan",
+        &["movie_vip".to_string()],
+    );
+    assert_eq!(role, "user");
+    assert!(auto_m);
+    assert!(!auto_t);
+
+    server_handle.abort();
+}

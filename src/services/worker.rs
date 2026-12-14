@@ -1,0 +1,157 @@
+use std::time::Duration;
+
+use tokio::task::JoinHandle;
+use tracing::{debug, error, info, warn};
+
+use crate::db::{downloads, media, requests};
+use crate::services::importer;
+use crate::state::AppState;
+
+const MISSING_TORRENT_GRACE_SECONDS: i64 = 60;
+
+pub fn spawn_background_worker(state: AppState) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let interval_secs = state.config.downloads.qbittorrent.poll_interval_seconds.max(5);
+        info!(interval_secs, "Background qBittorrent poller & importer started");
+
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(interval_secs)) => {}
+                _ = state.worker_notify.notified() => {
+                    debug!("Background worker woken immediately");
+                }
+            }
+
+            if let Err(err) = sync_downloads_once(&state).await {
+                warn!(error = %err, "Error during qBittorrent download sync");
+            }
+        }
+    })
+}
+
+pub async fn sync_downloads_once(state: &AppState) -> anyhow::Result<()> {
+    sync_downloads_once_with_grace(state, MISSING_TORRENT_GRACE_SECONDS).await
+}
+
+pub async fn sync_downloads_once_with_grace(
+    state: &AppState,
+    missing_grace_seconds: i64,
+) -> anyhow::Result<()> {
+    if !state.qbittorrent.is_configured() {
+        return Ok(());
+    }
+
+    let active = downloads::list_active(&state.db).await?;
+    if active.is_empty() {
+        return Ok(());
+    }
+
+    let torrents = state.qbittorrent.list_torrents(None, None).await?;
+    let now = chrono::Utc::now();
+
+    for dl in active {
+        let matched = torrents.iter().find(|t| {
+            t.has_tag(&dl.tag)
+                || dl
+                    .info_hash
+                    .as_deref()
+                    .is_some_and(|h| t.hash.eq_ignore_ascii_case(h))
+        });
+
+        let Some(torrent) = matched else {
+            if matches!(dl.status.as_str(), "queued" | "downloading") {
+                let age_secs = chrono::DateTime::parse_from_rfc3339(&dl.created_at)
+                    .map(|dt| (now - dt.with_timezone(&chrono::Utc)).num_seconds())
+                    .unwrap_or(missing_grace_seconds);
+
+                if age_secs >= missing_grace_seconds {
+                    warn!(
+                        download_id = dl.id,
+                        tag = %dl.tag,
+                        title = %dl.title,
+                        "Tracked download missing from qBittorrent; marking failed"
+                    );
+                    downloads::update_status(
+                        &state.db,
+                        dl.id,
+                        "failed",
+                        Some("Torrent not found in qBittorrent (it may have failed to add or been removed from the client)"),
+                    )
+                    .await?;
+
+                    reconcile_failed_download_media(&state.db, &dl).await?;
+                }
+            }
+            continue;
+        };
+
+        let content_path = if !torrent.content_path.trim().is_empty() {
+            Some(torrent.content_path.as_str())
+        } else if !torrent.save_path.trim().is_empty() {
+            Some(torrent.save_path.as_str())
+        } else {
+            None
+        };
+
+        let next_status = if torrent.is_completed() {
+            "completed"
+        } else {
+            "downloading"
+        };
+
+        downloads::update_progress(
+            &state.db,
+            dl.id,
+            Some(&torrent.hash.to_ascii_lowercase()),
+            &torrent.state,
+            torrent.progress,
+            content_path,
+            next_status,
+        )
+        .await?;
+
+        if next_status == "completed"
+            && state.config.downloads.qbittorrent.auto_import
+            && let Some(updated) = downloads::find_by_id(&state.db, dl.id).await?
+        {
+            match importer::import_download(&state.db, &state.config.media, &updated).await {
+                Ok(summary) => {
+                    info!(
+                        download_id = dl.id,
+                        files = summary.files_imported,
+                        "Auto-import completed"
+                    );
+                }
+                Err(err) => {
+                    error!(download_id = dl.id, error = %err, "Auto-import failed");
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+pub async fn reconcile_failed_download_media(
+    db: &sqlx::SqlitePool,
+    dl: &downloads::Download,
+) -> anyhow::Result<()> {
+    if let Some(movie_id) = dl.movie_id
+        && let Some(movie) = media::find_movie_by_id(db, movie_id).await?
+        && movie.status == "downloading"
+    {
+        media::update_movie_status(db, movie_id, "failed", None).await?;
+        requests::sync_movie_requests_status(db, movie_id, "failed").await?;
+    }
+    if let (Some(tv_show_id), Some(season_number)) = (dl.tv_show_id, dl.season_number) {
+        media::revert_season_episodes_downloading(
+            db,
+            tv_show_id,
+            season_number,
+            dl.episode_number,
+        )
+        .await?;
+        requests::sync_tv_requests_status(db, tv_show_id).await?;
+    }
+    Ok(())
+}

@@ -1,0 +1,20 @@
+@import "tailwindcss" source(none);
+@source "./src/**/*.rs";
+
+@theme {
+  --color-surface-0: #09090b;
+  --color-surface-1: #111114;
+  --color-surface-2: #18181b;
+  --color-surface-3: #222226;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply bg-zinc-950 font-sans text-zinc-200 antialiased selection:bg-zinc-100/20 selection:text-white;
+  }
+}

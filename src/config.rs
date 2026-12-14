@@ -1,0 +1,485 @@
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("configuration file not found at {path}. Copy config.example.toml to {path} or set MEDIARR_CONFIG.")]
+    NotFound { path: PathBuf },
+    #[error("failed to read configuration file {path}: {source}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse configuration file {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+    #[error("invalid configuration: {0}")]
+    Validation(String),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Config {
+    #[serde(default)]
+    pub server: ServerConfig,
+    #[serde(default)]
+    pub database: DatabaseConfig,
+    #[serde(default)]
+    pub media: MediaConfig,
+    #[serde(default)]
+    pub auth: AuthConfig,
+    #[serde(default)]
+    pub metadata: MetadataConfig,
+    #[serde(default)]
+    pub indexers: IndexersConfig,
+    #[serde(default)]
+    pub downloads: DownloadsConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ServerConfig {
+    #[serde(default = "default_host")]
+    pub host: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    #[serde(default = "default_base_url")]
+    pub base_url: String,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            host: default_host(),
+            port: default_port(),
+            base_url: default_base_url(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DatabaseConfig {
+    #[serde(default = "default_db_path")]
+    pub path: PathBuf,
+}
+
+impl Default for DatabaseConfig {
+    fn default() -> Self {
+        Self {
+            path: default_db_path(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImportMode {
+    Hardlink,
+    Copy,
+    Move,
+}
+
+impl ImportMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Hardlink => "hardlink",
+            Self::Copy => "copy",
+            Self::Move => "move",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MediaConfig {
+    #[serde(default = "default_movie_dir")]
+    pub movie_directory: PathBuf,
+    #[serde(default = "default_tv_dir")]
+    pub tv_directory: PathBuf,
+    #[serde(default = "default_download_dir")]
+    pub download_directory: PathBuf,
+    #[serde(default = "default_import_mode")]
+    pub import_mode: ImportMode,
+    #[serde(default)]
+    pub remote_download_prefix: Option<PathBuf>,
+    #[serde(default)]
+    pub local_download_prefix: Option<PathBuf>,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            movie_directory: default_movie_dir(),
+            tv_directory: default_tv_dir(),
+            download_directory: default_download_dir(),
+            import_mode: default_import_mode(),
+            remote_download_prefix: None,
+            local_download_prefix: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct AuthConfig {
+    #[serde(default = "default_true")]
+    pub local_enabled: bool,
+    #[serde(default = "default_true")]
+    pub registration_enabled: bool,
+    #[serde(default = "default_session_lifetime_hours")]
+    pub session_lifetime_hours: u64,
+    #[serde(default)]
+    pub secure_cookies: bool,
+    #[serde(default)]
+    pub admin_emails: Vec<String>,
+    #[serde(default)]
+    pub oidc: OidcConfig,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            local_enabled: true,
+            registration_enabled: true,
+            session_lifetime_hours: default_session_lifetime_hours(),
+            secure_cookies: false,
+            admin_emails: Vec::new(),
+            oidc: OidcConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct OidcConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_oidc_display_name")]
+    pub display_name: String,
+    #[serde(default)]
+    pub issuer_url: String,
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: String,
+    #[serde(default = "default_oidc_scopes")]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub auto_redirect: bool,
+    #[serde(default = "default_true")]
+    pub auto_create_users: bool,
+    #[serde(default)]
+    pub admin_groups: Vec<String>,
+    #[serde(default)]
+    pub auto_approve_movie_groups: Vec<String>,
+    #[serde(default)]
+    pub auto_approve_tv_groups: Vec<String>,
+}
+
+impl Default for OidcConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            display_name: default_oidc_display_name(),
+            issuer_url: String::new(),
+            client_id: String::new(),
+            client_secret: String::new(),
+            scopes: default_oidc_scopes(),
+            auto_redirect: false,
+            auto_create_users: true,
+            admin_groups: Vec::new(),
+            auto_approve_movie_groups: Vec::new(),
+            auto_approve_tv_groups: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct MetadataConfig {
+    #[serde(default)]
+    pub tmdb: TmdbConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TmdbConfig {
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_tmdb_base_url")]
+    pub base_url: String,
+    #[serde(default = "default_tmdb_image_base_url")]
+    pub image_base_url: String,
+    #[serde(default = "default_language")]
+    pub language: String,
+}
+
+impl Default for TmdbConfig {
+    fn default() -> Self {
+        Self {
+            api_key: String::new(),
+            base_url: default_tmdb_base_url(),
+            image_base_url: default_tmdb_image_base_url(),
+            language: default_language(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct IndexersConfig {
+    #[serde(default)]
+    pub prowlarr: ProwlarrConfig,
+    #[serde(default)]
+    pub scoring_rules: Vec<ScoringRule>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ProwlarrConfig {
+    #[serde(default = "default_prowlarr_url")]
+    pub url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_timeout_seconds")]
+    pub timeout_seconds: u64,
+    #[serde(default = "default_min_seeders")]
+    pub min_seeders: i64,
+    #[serde(default = "default_preferred_resolutions")]
+    pub preferred_resolutions: Vec<String>,
+    #[serde(default)]
+    pub indexer_ids: Vec<i64>,
+}
+
+impl Default for ProwlarrConfig {
+    fn default() -> Self {
+        Self {
+            url: default_prowlarr_url(),
+            api_key: String::new(),
+            timeout_seconds: default_timeout_seconds(),
+            min_seeders: default_min_seeders(),
+            preferred_resolutions: default_preferred_resolutions(),
+            indexer_ids: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ScoringRule {
+    pub name: String,
+    pub keywords: Vec<String>,
+    pub score: i32,
+    #[serde(default)]
+    pub negate: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct DownloadsConfig {
+    #[serde(default)]
+    pub qbittorrent: QbittorrentConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct QbittorrentConfig {
+    #[serde(default = "default_qbittorrent_url")]
+    pub url: String,
+    #[serde(default = "default_qbittorrent_user")]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "default_category_movies")]
+    pub category_movies: String,
+    #[serde(default = "default_category_tv")]
+    pub category_tv: String,
+    #[serde(default = "default_poll_interval_seconds")]
+    pub poll_interval_seconds: u64,
+    #[serde(default = "default_true")]
+    pub auto_import: bool,
+}
+
+impl Default for QbittorrentConfig {
+    fn default() -> Self {
+        Self {
+            url: default_qbittorrent_url(),
+            username: default_qbittorrent_user(),
+            password: String::new(),
+            category_movies: default_category_movies(),
+            category_tv: default_category_tv(),
+            poll_interval_seconds: default_poll_interval_seconds(),
+            auto_import: true,
+        }
+    }
+}
+
+impl Config {
+    /// Loads config from `MEDIARR_CONFIG` env var or `./config.toml`.
+    pub fn load_default() -> Result<Self, ConfigError> {
+        let path = std::env::var("MEDIARR_CONFIG")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("config.toml"));
+        Self::load_from_path(&path)
+    }
+
+    pub fn load_from_path(path: &Path) -> Result<Self, ConfigError> {
+        if !path.exists() {
+            return Err(ConfigError::NotFound {
+                path: path.to_path_buf(),
+            });
+        }
+        let raw = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let config: Self = toml::from_str(&raw).map_err(|source| ConfigError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn parse_str(raw: &str) -> Result<Self, ConfigError> {
+        let config: Self = toml::from_str(raw).map_err(|source| ConfigError::Parse {
+            path: PathBuf::from("<inline>"),
+            source,
+        })?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.server.host.trim().is_empty() {
+            return Err(ConfigError::Validation("server.host cannot be empty".into()));
+        }
+        if self.server.port == 0 {
+            return Err(ConfigError::Validation("server.port must be > 0".into()));
+        }
+        if self.auth.session_lifetime_hours == 0 {
+            return Err(ConfigError::Validation(
+                "auth.session_lifetime_hours must be > 0".into(),
+            ));
+        }
+        if self.downloads.qbittorrent.poll_interval_seconds == 0 {
+            return Err(ConfigError::Validation(
+                "downloads.qbittorrent.poll_interval_seconds must be > 0".into(),
+            ));
+        }
+        if self.indexers.prowlarr.timeout_seconds == 0 {
+            return Err(ConfigError::Validation(
+                "indexers.prowlarr.timeout_seconds must be > 0".into(),
+            ));
+        }
+        if self.media.remote_download_prefix.is_some() ^ self.media.local_download_prefix.is_some()
+        {
+            return Err(ConfigError::Validation(
+                "media.remote_download_prefix and media.local_download_prefix must either both be set or both be omitted"
+                    .into(),
+            ));
+        }
+        if !self.auth.local_enabled && !self.auth.oidc.enabled {
+            return Err(ConfigError::Validation(
+                "at least one of auth.local_enabled or auth.oidc.enabled must be true".into(),
+            ));
+        }
+        if self.auth.oidc.enabled {
+            if self.auth.oidc.issuer_url.trim().is_empty() {
+                return Err(ConfigError::Validation(
+                    "auth.oidc.issuer_url is required when auth.oidc.enabled = true".into(),
+                ));
+            }
+            if self.auth.oidc.client_id.trim().is_empty() {
+                return Err(ConfigError::Validation(
+                    "auth.oidc.client_id is required when auth.oidc.enabled = true".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn is_admin_email(&self, email: &str) -> bool {
+        let email_lc = email.trim().to_ascii_lowercase();
+        self.auth
+            .admin_emails
+            .iter()
+            .any(|e| e.trim().to_ascii_lowercase() == email_lc)
+    }
+
+    pub fn session_lifetime(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.auth.session_lifetime_hours * 3600)
+    }
+}
+
+fn default_host() -> String {
+    "127.0.0.1".to_string()
+}
+fn default_port() -> u16 {
+    3000
+}
+fn default_base_url() -> String {
+    "http://localhost:3000".to_string()
+}
+fn default_db_path() -> PathBuf {
+    PathBuf::from("./data/mediarr.db")
+}
+fn default_movie_dir() -> PathBuf {
+    PathBuf::from("./data/media/movies")
+}
+fn default_tv_dir() -> PathBuf {
+    PathBuf::from("./data/media/tv")
+}
+fn default_download_dir() -> PathBuf {
+    PathBuf::from("./data/downloads")
+}
+fn default_import_mode() -> ImportMode {
+    ImportMode::Hardlink
+}
+fn default_true() -> bool {
+    true
+}
+fn default_session_lifetime_hours() -> u64 {
+    24 * 14
+}
+fn default_oidc_display_name() -> String {
+    "Authelia".to_string()
+}
+fn default_oidc_scopes() -> Vec<String> {
+    vec![
+        "openid".into(),
+        "profile".into(),
+        "email".into(),
+        "groups".into(),
+    ]
+}
+fn default_tmdb_base_url() -> String {
+    "https://api.themoviedb.org/3".to_string()
+}
+fn default_tmdb_image_base_url() -> String {
+    "https://image.tmdb.org/t/p".to_string()
+}
+fn default_language() -> String {
+    "en-US".to_string()
+}
+fn default_prowlarr_url() -> String {
+    "http://localhost:9696".to_string()
+}
+fn default_timeout_seconds() -> u64 {
+    30
+}
+fn default_min_seeders() -> i64 {
+    1
+}
+fn default_preferred_resolutions() -> Vec<String> {
+    vec!["1080p".into(), "2160p".into(), "720p".into()]
+}
+fn default_qbittorrent_url() -> String {
+    "http://localhost:8080".to_string()
+}
+fn default_qbittorrent_user() -> String {
+    "admin".to_string()
+}
+fn default_category_movies() -> String {
+    "mediarr-movies".to_string()
+}
+fn default_category_tv() -> String {
+    "mediarr-tv".to_string()
+}
+fn default_poll_interval_seconds() -> u64 {
+    15
+}

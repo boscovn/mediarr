@@ -1,0 +1,43 @@
+# Rust / Cargo / Topcoat build artifacts
+/target/
+/assets/
+**/*.rs.bk
+*.pdb
+
+# Nix / devenv / direnv
+/.devenv*
+/.direnv/
+/devenv.local.nix
+/devenv.local.yaml
+/result
+/result-*
+
+# Local configuration & secrets (keep config.example.toml tracked)
+/config.toml
+config.local.toml
+*.local.toml
+.env
+.env.*
+!.env.example
+
+# Runtime data, SQLite databases, downloads, and logs
+/data/
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.torrent
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

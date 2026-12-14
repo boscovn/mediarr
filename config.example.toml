@@ -1,0 +1,108 @@
+# Mediarr Configuration File
+# Copy this file to `config.toml` (or set MEDIARR_CONFIG=/path/to/config.toml)
+# and fill in your API keys, paths, and integration URLs.
+
+[server]
+host = "127.0.0.1"
+port = 3000
+base_url = "http://localhost:3000"
+
+[database]
+path = "./data/mediarr.db"
+
+[media]
+movie_directory = "./data/media/movies"
+tv_directory = "./data/media/tv"
+download_directory = "./data/downloads"
+# How completed downloads are placed into your media libraries:
+# "hardlink" (recommended; falls back to copy across filesystems), "copy", or "move"
+import_mode = "hardlink"
+# Optional remote->local path mapping when qBittorrent runs in Docker or another host:
+# remote_download_prefix = "/downloads"
+# local_download_prefix = "/mnt/nas/downloads"
+
+[auth]
+# Enable local email/password login. Set to false if using Authelia/OIDC exclusively.
+local_enabled = true
+# Allow new users to sign up via /register (only applies when local_enabled = true).
+# Note: registration is always allowed when 0 users exist and local_enabled = true.
+registration_enabled = true
+session_lifetime_hours = 336 # 14 days
+# Set to true when serving Mediarr behind HTTPS. Leave false for local/LAN HTTP.
+secure_cookies = false
+# Users registering or signing in via OIDC with these emails automatically become Admins.
+admin_emails = ["admin@example.com"]
+
+[auth.oidc]
+# External OpenID Connect authentication (tested for Authelia + LLDAP).
+enabled = false
+display_name = "Authelia"
+issuer_url = "https://auth.example.com"
+client_id = "mediarr"
+client_secret = ""
+scopes = ["openid", "profile", "email", "groups"]
+# When true, visiting /login immediately redirects to your OIDC provider (zero-click SSO).
+auto_redirect = false
+# Automatically provision local Mediarr user rows on first OIDC login.
+auto_create_users = true
+# Map LLDAP / OIDC group names directly to Mediarr roles and Jellyseerr-style auto-approve flags:
+admin_groups = ["mediarr_admin", "lldap_admin"]
+auto_approve_movie_groups = ["mediarr_auto_movies"]
+auto_approve_tv_groups = ["mediarr_auto_tv"]
+
+[metadata.tmdb]
+# Accepts either a TMDB v3 API Key or a v4 Read Access Token.
+api_key = ""
+base_url = "https://api.themoviedb.org/3"
+image_base_url = "https://image.tmdb.org/t/p"
+language = "en-US"
+
+[indexers.prowlarr]
+# Point to your external Prowlarr instance URL and API key.
+url = "http://127.0.0.1:9696"
+api_key = ""
+timeout_seconds = 30
+min_seeders = 1
+preferred_resolutions = ["1080p", "2160p", "720p"]
+# Optional list of specific Prowlarr indexer IDs to query (empty = all enabled torrent indexers)
+indexer_ids = []
+
+[[indexers.scoring_rules]]
+name = "prefer_1080p"
+keywords = ["1080p"]
+score = 150
+negate = false
+
+[[indexers.scoring_rules]]
+name = "prefer_4k"
+keywords = ["2160p", "4k", "uhd"]
+score = 120
+negate = false
+
+[[indexers.scoring_rules]]
+name = "prefer_h265"
+keywords = ["x265", "h265", "h.265", "hevc"]
+score = 50
+negate = false
+
+[[indexers.scoring_rules]]
+name = "prefer_webdl_bluray"
+keywords = ["web-dl", "webdl", "bluray", "blu-ray", "remux"]
+score = 80
+negate = false
+
+[[indexers.scoring_rules]]
+name = "reject_cam"
+keywords = ["cam", "camrip", "hdcam", "ts", "telesync", "hdts", "screener", "dvdscr", "bdscr", "telecine", "tc"]
+score = -10000
+negate = false
+
+[downloads.qbittorrent]
+url = "http://127.0.0.1:8080"
+# Matches the pre-seeded dev credentials in devenv.nix (`devenv up`). Change for production.
+username = "admin"
+password = "adminadmin"
+category_movies = "mediarr-movies"
+category_tv = "mediarr-tv"
+poll_interval_seconds = 15
+auto_import = true
