@@ -141,3 +141,17 @@ request_declined = true
 download_grabbed = true
 media_available = true
 download_failed = true
+
+[notifications.jellyfin]
+# Notify Jellyfin immediately when downloaded movies or TV episodes are imported (like Radarr/Sonarr).
+enabled = false
+url = "http://127.0.0.1:8096"
+# Create an API key in Jellyfin Dashboard -> API Keys.
+api_key = ""
+# "targeted" (recommended; POST /Library/Media/Updated with exact imported file paths)
+# or "full" (POST /Library/Refresh to scan all Jellyfin libraries without path mapping).
+update_mode = "targeted"
+# Optional remote path prefixes if Jellyfin mounts your media folders at different paths (e.g. Docker):
+# remote_movie_directory = "/media/movies"
+# remote_tv_directory = "/media/tv"
+timeout_seconds = 15

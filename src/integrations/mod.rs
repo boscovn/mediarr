@@ -1,3 +1,4 @@
+pub mod jellyfin;
 pub mod ntfy;
 pub mod prowlarr;
 pub mod qbittorrent;

@@ -31,12 +31,21 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let msg = q.and_then(|q| q.msg.clone());
     let err_msg = q.and_then(|q| q.err.clone());
 
-    let (tmdb_health, prowlarr_health, qbit_health, oidc_health, ntfy_health, db_stats) = tokio::join!(
+    let (
+        tmdb_health,
+        prowlarr_health,
+        qbit_health,
+        oidc_health,
+        ntfy_health,
+        jellyfin_health,
+        db_stats,
+    ) = tokio::join!(
         state.tmdb.health_check(),
         state.prowlarr.health_check(),
         state.qbittorrent.health_check(),
         state.oidc.health_check(),
         state.ntfy.health_check(),
+        state.jellyfin.health_check(),
         db::stats(&state.db),
     );
     let stats = db_stats.unwrap_or_default();
@@ -63,13 +72,23 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     } else {
         t!(admin_status_ntfy_disabled).resolve(cx).into_owned()
     };
+    let jellyfin_summary = if state.jellyfin.is_enabled() {
+        format!(
+            "{} (mode: {})",
+            cfg.notifications.jellyfin.url.trim().trim_end_matches('/'),
+            cfg.notifications.jellyfin.update_mode.as_str()
+        )
+    } else {
+        t!(admin_status_jellyfin_disabled).resolve(cx).into_owned()
+    };
 
-    let checks: [(String, HealthStatus); 5] = [
+    let checks: [(String, HealthStatus); 6] = [
         (t!(admin_status_tmdb).resolve(cx).into_owned(), tmdb_health),
         (t!(admin_status_prowlarr).resolve(cx).into_owned(), prowlarr_health),
         (t!(admin_status_qbit).resolve(cx).into_owned(), qbit_health),
         (t!(admin_status_oidc).resolve(cx).into_owned(), oidc_health),
         (t!(admin_status_ntfy).resolve(cx).into_owned(), ntfy_health),
+        (t!(admin_status_jellyfin).resolve(cx).into_owned(), jellyfin_health),
     ];
 
     Ok(view! {
@@ -85,15 +104,29 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         </p>
                     </div>
 
-                    if state.ntfy.is_enabled() {
-                        <form method="POST" action=(href!(test_ntfy))>
-                            <button
-                                type="submit"
-                                class="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
-                            >
-                                (t!(admin_status_ntfy_test))
-                            </button>
-                        </form>
+                    if state.ntfy.is_enabled() || state.jellyfin.is_enabled() {
+                        <div class="flex flex-wrap items-center gap-2">
+                            if state.jellyfin.is_enabled() {
+                                <form method="POST" action=(href!(refresh_jellyfin))>
+                                    <button
+                                        type="submit"
+                                        class="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
+                                    >
+                                        (t!(admin_status_jellyfin_refresh))
+                                    </button>
+                                </form>
+                            }
+                            if state.ntfy.is_enabled() {
+                                <form method="POST" action=(href!(test_ntfy))>
+                                    <button
+                                        type="submit"
+                                        class="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
+                                    >
+                                        (t!(admin_status_ntfy_test))
+                                    </button>
+                                </form>
+                            }
+                        </div>
                     }
                 </div>
 
@@ -104,7 +137,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     alert_box(kind: "error", message: &e)
                 }
 
-                <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     for (name, health) in checks {
                         <div class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4">
                             <div class="flex items-center justify-between gap-2">
@@ -199,6 +232,10 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             <dd class="mt-0.5 font-mono text-xs text-zinc-200">(&ntfy_summary)</dd>
                         </div>
                         <div>
+                            <dt class="text-xs text-zinc-500">(t!(admin_status_jellyfin_config))</dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(&jellyfin_summary)</dd>
+                        </div>
+                        <div>
                             <dt class="text-xs text-zinc-500">(t!(admin_status_scoring_rules))</dt>
                             <dd class="mt-0.5 font-mono text-xs text-zinc-200">(t!(admin_status_rules_count, count: cfg.indexers.scoring_rules.len()))</dd>
                         </div>
@@ -218,6 +255,24 @@ pub async fn test_ntfy(cx: &Cx) -> Result<SeeOther> {
     match notifications::send_test(state, &admin.username).await {
         Ok(()) => {
             let msg = t!(admin_status_ntfy_test_sent).resolve(cx).into_owned();
+            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+        }
+        Err(err) => Ok(see_other(format!(
+            "{base}?err={}",
+            urlencoding::encode(&err.to_string())
+        ))),
+    }
+}
+
+#[route(POST "./jellyfin-refresh")]
+pub async fn refresh_jellyfin(cx: &Cx) -> Result<SeeOther> {
+    let _admin = require_admin(cx).await?;
+    let state: &AppState = context(cx);
+    let base = href!(page).resolve(cx);
+
+    match notifications::trigger_jellyfin_refresh(state).await {
+        Ok(()) => {
+            let msg = t!(admin_status_jellyfin_refreshed).resolve(cx).into_owned();
             Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
         }
         Err(err) => Ok(see_other(format!(

@@ -1,4 +1,4 @@
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::db::downloads::Download;
 use crate::db::media::{self, Movie, TvShow};
@@ -50,6 +50,10 @@ pub async fn send_test(state: &AppState, triggered_by: &str) -> anyhow::Result<(
             attach: None,
         })
         .await
+}
+
+pub async fn trigger_jellyfin_refresh(state: &AppState) -> anyhow::Result<()> {
+    state.jellyfin.refresh_library().await
 }
 
 pub async fn notify_movie_requested(
@@ -269,38 +273,71 @@ pub async fn notify_download_grabbed(state: &AppState, dl: &Download) {
 }
 
 pub async fn notify_media_available(state: &AppState, dl: &Download, summary: &ImportSummary) {
-    if !NotificationEvent::MediaAvailable.is_enabled(state) {
-        return;
-    }
-
-    let media_info = resolve_download_media(state, dl).await;
-    let (message, tag) = if dl.media_type == "movie" {
-        (
-            "Imported and ready to watch in your library.".to_string(),
-            "popcorn",
-        )
-    } else {
-        let count = summary.files_imported;
-        let plural = if count == 1 { "" } else { "s" };
-        (
-            format!("Imported {count} episode file{plural} into your library."),
-            "tv",
-        )
+    let jellyfin_fut = async {
+        if !state.jellyfin.is_enabled() {
+            return;
+        }
+        match state
+            .jellyfin
+            .notify_imported(&state.config.media, &dl.media_type, &summary.destination_paths)
+            .await
+        {
+            Ok(()) => {
+                info!(
+                    download_id = dl.id,
+                    media_type = %dl.media_type,
+                    files = summary.destination_paths.len(),
+                    mode = state.config.notifications.jellyfin.update_mode.as_str(),
+                    "Notified Jellyfin of imported media"
+                );
+            }
+            Err(err) => {
+                warn!(
+                    download_id = dl.id,
+                    media_type = %dl.media_type,
+                    error = %err,
+                    "Failed to notify Jellyfin of imported media"
+                );
+            }
+        }
     };
 
-    dispatch(
-        state,
-        "media_available",
-        NtfyPayload {
-            title: format!("Available: {}", media_info.label),
-            message,
-            priority: None,
-            tags: vec![tag.to_string()],
-            click: app_url(state, &media_info.click_path),
-            attach: media_info.poster_url,
-        },
-    )
-    .await;
+    let ntfy_fut = async {
+        if !NotificationEvent::MediaAvailable.is_enabled(state) {
+            return;
+        }
+
+        let media_info = resolve_download_media(state, dl).await;
+        let (message, tag) = if dl.media_type == "movie" {
+            (
+                "Imported and ready to watch in your library.".to_string(),
+                "popcorn",
+            )
+        } else {
+            let count = summary.files_imported;
+            let plural = if count == 1 { "" } else { "s" };
+            (
+                format!("Imported {count} episode file{plural} into your library."),
+                "tv",
+            )
+        };
+
+        dispatch(
+            state,
+            "media_available",
+            NtfyPayload {
+                title: format!("Available: {}", media_info.label),
+                message,
+                priority: None,
+                tags: vec![tag.to_string()],
+                click: app_url(state, &media_info.click_path),
+                attach: media_info.poster_url,
+            },
+        )
+        .await;
+    };
+
+    tokio::join!(jellyfin_fut, ntfy_fut);
 }
 
 pub async fn notify_download_failed(state: &AppState, dl: &Download, reason: &str) {

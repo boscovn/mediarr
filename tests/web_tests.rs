@@ -11,7 +11,7 @@ use reqwest::StatusCode;
 use reqwest::cookie::Jar;
 use reqwest::redirect::Policy;
 use tokio::net::TcpListener;
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{header, header_exists, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 async fn spawn_test_app() -> (String, tokio::task::JoinHandle<()>) {
@@ -708,6 +708,150 @@ async fn admin_status_displays_ntfy_health_and_sends_test_notification() {
         .await
         .unwrap();
     assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn admin_status_displays_jellyfin_health_and_triggers_manual_refresh() {
+    let jellyfin_server = MockServer::start().await;
+    let expected_auth = "MediaBrowser Client=\"Mediarr\", Device=\"Mediarr\", DeviceId=\"mediarr\", Version=\"0.1\", Token=\"jf_super_secret_api_key\"";
+
+    Mock::given(method("GET"))
+        .and(path("/System/Info"))
+        .and(header_exists("Authorization"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ServerName": "Cinema Jellyfin",
+            "Version": "10.10.7"
+        })))
+        .mount(&jellyfin_server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/Library/Refresh"))
+        .and(header_exists("Authorization"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&jellyfin_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.auth.secure_cookies = false;
+    cfg.metadata.tmdb.api_key = String::new();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.downloads.qbittorrent.url = String::new();
+    cfg.notifications.jellyfin.enabled = true;
+    cfg.notifications.jellyfin.url = jellyfin_server.uri();
+    cfg.notifications.jellyfin.api_key = "jf_super_secret_api_key".into();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    cfg.server.base_url = base.clone();
+
+    let state = AppState::new(cfg, pool).unwrap();
+    let router = app::build_router(state, None);
+    let server_handle = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    let admin_jar = Arc::new(Jar::default());
+    let admin_client = reqwest::Client::builder()
+        .cookie_provider(admin_jar)
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    let reg = admin_client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "admin@jellyfin.test"),
+            ("username", "jfadmin"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg.status(), StatusCode::SEE_OTHER);
+
+    // 1. Admin GET /admin/status displays healthy Jellyfin status without leaking API key
+    let status_html = admin_client
+        .get(format!("{base}/admin/status"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(status_html.contains("Jellyfin"));
+    assert!(status_html.contains("Connected (Cinema Jellyfin v10.10.7)"));
+    assert!(status_html.contains("Refresh Jellyfin Library"));
+    assert!(
+        !status_html.contains("jf_super_secret_api_key"),
+        "Jellyfin API key must never appear in HTML"
+    );
+
+    // 2. Admin POST /admin/status/jellyfin-refresh triggers POST /Library/Refresh
+    let refresh_post = admin_client
+        .post(format!("{base}/admin/status/jellyfin-refresh"))
+        .header("Origin", &base)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refresh_post.status(), StatusCode::SEE_OTHER);
+    let loc = refresh_post
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        loc.contains("msg="),
+        "expected success redirect after Jellyfin refresh, got {loc}"
+    );
+
+    // 3. Regular user is forbidden from triggering Jellyfin library refresh
+    let user_jar = Arc::new(Jar::default());
+    let user_client = reqwest::Client::builder()
+        .cookie_provider(user_jar)
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+    let reg_u = user_client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "member@jellyfin.test"),
+            ("username", "member"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_u.status(), StatusCode::SEE_OTHER);
+
+    let forbidden = user_client
+        .post(format!("{base}/admin/status/jellyfin-refresh"))
+        .header("Origin", &base)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    let recorded = jellyfin_server.received_requests().await.unwrap();
+    assert_eq!(recorded.len(), 2);
+    for req in &recorded {
+        assert_eq!(
+            req.headers
+                .get("authorization")
+                .expect("Authorization header should be present")
+                .to_str()
+                .unwrap(),
+            expected_auth
+        );
+    }
 
     server_handle.abort();
 }

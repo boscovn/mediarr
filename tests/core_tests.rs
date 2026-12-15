@@ -1,8 +1,9 @@
 use std::fs;
 
-use mediarr::config::{Config, ImportMode, LanguageConfig, MediaConfig};
+use mediarr::config::{Config, ImportMode, JellyfinUpdateMode, LanguageConfig, MediaConfig};
 use mediarr::db::requests::EpisodeRef;
 use mediarr::db::{self, downloads, media, requests as db_requests, users};
+use mediarr::integrations::jellyfin::JellyfinClient;
 use mediarr::integrations::ntfy::{NtfyClient, NtfyPayload};
 use mediarr::integrations::prowlarr::{ProwlarrClient, ProwlarrRelease, TorrentPayload};
 use mediarr::integrations::qbittorrent::QbittorrentClient;
@@ -20,7 +21,7 @@ use mediarr::services::scorer::{
 use mediarr::services::worker;
 use mediarr::state::AppState;
 use tempfile::TempDir;
-use wiremock::matchers::{header, method, path, query_param};
+use wiremock::matchers::{header, header_exists, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[test]
@@ -2373,5 +2374,432 @@ async fn ntfy_notifications_fire_across_request_download_and_import_lifecycle() 
             .as_str()
             .unwrap()
             .contains("Dune.2021.BROKEN.TORRENT")
+    );
+}
+
+#[test]
+fn config_validates_jellyfin_settings() {
+    let zero_timeout = r#"
+[notifications.jellyfin]
+timeout_seconds = 0
+"#;
+    assert!(
+        Config::parse_str(zero_timeout)
+            .unwrap_err()
+            .to_string()
+            .contains("timeout_seconds")
+    );
+
+    let missing_url = r#"
+[notifications.jellyfin]
+enabled = true
+url = "   "
+api_key = "jf_key"
+"#;
+    assert!(
+        Config::parse_str(missing_url)
+            .unwrap_err()
+            .to_string()
+            .contains("notifications.jellyfin.url")
+    );
+
+    let missing_key = r#"
+[notifications.jellyfin]
+enabled = true
+url = "http://jellyfin.local:8096"
+api_key = ""
+"#;
+    assert!(
+        Config::parse_str(missing_key)
+            .unwrap_err()
+            .to_string()
+            .contains("notifications.jellyfin.api_key")
+    );
+
+    let valid_targeted = r#"
+[notifications.jellyfin]
+enabled = true
+url = "http://jellyfin.local:8096"
+api_key = "jf_valid_key"
+update_mode = "targeted"
+remote_movie_directory = "/media/movies"
+remote_tv_directory = "/media/tv"
+"#;
+    let parsed = Config::parse_str(valid_targeted).expect("valid targeted jellyfin config");
+    assert!(parsed.notifications.jellyfin.enabled);
+    assert_eq!(
+        parsed.notifications.jellyfin.update_mode,
+        JellyfinUpdateMode::Targeted
+    );
+    assert_eq!(
+        parsed
+            .notifications
+            .jellyfin
+            .remote_movie_directory
+            .as_deref()
+            .and_then(|p| p.to_str()),
+        Some("/media/movies")
+    );
+
+    let valid_full = r#"
+[notifications.jellyfin]
+enabled = true
+url = "http://jellyfin.local:8096"
+api_key = "jf_valid_key"
+update_mode = "full"
+"#;
+    let parsed_full = Config::parse_str(valid_full).expect("valid full jellyfin config");
+    assert_eq!(
+        parsed_full.notifications.jellyfin.update_mode,
+        JellyfinUpdateMode::Full
+    );
+}
+
+#[tokio::test]
+async fn jellyfin_client_notifies_targeted_paths_full_refresh_and_checks_health() {
+    let server = MockServer::start().await;
+    let expected_auth = "MediaBrowser Client=\"Mediarr\", Device=\"Mediarr\", DeviceId=\"mediarr\", Version=\"0.1\", Token=\"jf_secret_key\"";
+
+    Mock::given(method("GET"))
+        .and(path("/System/Info"))
+        .and(header_exists("Authorization"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ServerName": "Home Jellyfin",
+            "Version": "10.10.6"
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/Library/Media/Updated"))
+        .and(header_exists("Authorization"))
+        .and(wiremock::matchers::body_json(serde_json::json!({
+            "Updates": [
+                {
+                    "Path": "/media/movies/Dune (2021)/Dune (2021).mkv",
+                    "UpdateType": "Created"
+                }
+            ]
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/Library/Refresh"))
+        .and(header_exists("Authorization"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.media.movie_directory = "/local/movies".into();
+    cfg.notifications.jellyfin.enabled = true;
+    cfg.notifications.jellyfin.url = server.uri();
+    cfg.notifications.jellyfin.api_key = "jf_secret_key".into();
+    cfg.notifications.jellyfin.update_mode = JellyfinUpdateMode::Targeted;
+    cfg.notifications.jellyfin.remote_movie_directory = Some("/media/movies".into());
+
+    let client = JellyfinClient::new(cfg.notifications.jellyfin.clone()).unwrap();
+    let debug_str = format!("{client:?}");
+    assert!(
+        !debug_str.contains("jf_secret_key"),
+        "Debug output must never leak Jellyfin API key"
+    );
+
+    let health = client.health_check().await;
+    assert!(health.ok, "expected healthy Jellyfin: {}", health.message);
+    assert_eq!(health.message, "Connected (Home Jellyfin v10.10.6)");
+
+    client
+        .notify_imported(
+            &cfg.media,
+            "movie",
+            &[
+                "/local/movies/Dune (2021)/Dune (2021).mkv".into(),
+                "/local/movies/Dune (2021)/Dune (2021).mkv".into(),
+            ],
+        )
+        .await
+        .expect("targeted Jellyfin update should succeed");
+
+    let mut full_cfg = cfg.notifications.jellyfin.clone();
+    full_cfg.update_mode = JellyfinUpdateMode::Full;
+    let full_client = JellyfinClient::new(full_cfg).unwrap();
+    full_client
+        .notify_imported(
+            &cfg.media,
+            "movie",
+            &["/local/movies/Dune (2021)/Dune (2021).mkv".into()],
+        )
+        .await
+        .expect("full Jellyfin refresh should succeed");
+
+    let recorded = server.received_requests().await.unwrap();
+    assert_eq!(recorded.len(), 3);
+    for req in &recorded {
+        assert_eq!(
+            req.headers
+                .get("authorization")
+                .expect("Authorization header should be present")
+                .to_str()
+                .unwrap(),
+            expected_auth
+        );
+    }
+
+    // Unauthorized API key reports unhealthy without leaking secret
+    let unauth_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/System/Info"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&unauth_server)
+        .await;
+    let mut bad_cfg = cfg.notifications.jellyfin.clone();
+    bad_cfg.url = unauth_server.uri();
+    let bad_client = JellyfinClient::new(bad_cfg).unwrap();
+    let bad_health = bad_client.health_check().await;
+    assert!(!bad_health.ok);
+    assert!(bad_health.message.contains("Unauthorized"));
+    assert!(!bad_health.message.contains("jf_secret_key"));
+
+    // Disabled client returns healthy "Disabled" and refuses requests
+    let disabled = JellyfinClient::new(Default::default()).unwrap();
+    assert!(!disabled.is_enabled());
+    let disabled_health = disabled.health_check().await;
+    assert!(disabled_health.ok);
+    assert_eq!(disabled_health.message, "Disabled");
+    assert!(disabled.refresh_library().await.is_err());
+}
+
+#[tokio::test]
+async fn jellyfin_notified_when_worker_auto_imports_movie_and_tv() {
+    let qbit = MockServer::start().await;
+    let jellyfin = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/Library/Media/Updated"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&jellyfin)
+        .await;
+
+    let tmp = TempDir::new().unwrap();
+    let dl_dir = tmp.path().join("downloads");
+    let movie_dir = tmp.path().join("movies");
+    let tv_dir = tmp.path().join("tv");
+    fs::create_dir_all(&dl_dir).unwrap();
+    fs::create_dir_all(&movie_dir).unwrap();
+    fs::create_dir_all(&tv_dir).unwrap();
+
+    let completed_movie = dl_dir.join("Dune.2021.1080p.BluRay.mkv");
+    fs::write(&completed_movie, vec![0u8; 10 * 1024 * 1024 + 1024]).unwrap();
+
+    let completed_tv_dir = dl_dir.join("Severance.S01.1080p");
+    fs::create_dir_all(&completed_tv_dir).unwrap();
+    fs::write(
+        completed_tv_dir.join("Severance.S01E01.1080p.mkv"),
+        vec![0u8; 10 * 1024 * 1024 + 1024],
+    )
+    .unwrap();
+    fs::write(
+        completed_tv_dir.join("Severance.S01E02.1080p.mkv"),
+        vec![0u8; 10 * 1024 * 1024 + 1024],
+    )
+    .unwrap();
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.media.movie_directory = movie_dir.clone();
+    cfg.media.tv_directory = tv_dir.clone();
+    cfg.media.download_directory = dl_dir.clone();
+    cfg.downloads.qbittorrent.url = qbit.uri();
+    cfg.notifications.ntfy.enabled = false;
+    cfg.notifications.jellyfin.enabled = true;
+    cfg.notifications.jellyfin.url = jellyfin.uri();
+    cfg.notifications.jellyfin.api_key = "jf_worker_key".into();
+    cfg.notifications.jellyfin.update_mode = JellyfinUpdateMode::Targeted;
+    cfg.notifications.jellyfin.remote_movie_directory = Some("/jellyfin/movies".into());
+    cfg.notifications.jellyfin.remote_tv_directory = Some("/jellyfin/tv".into());
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    let movie = media::upsert_movie(
+        &pool,
+        &media::UpsertMovie {
+            tmdb_id: 438631,
+            imdb_id: Some("tt1160419".into()),
+            title: "Dune".into(),
+            original_title: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            release_date: Some("2021-09-15".into()),
+            year: Some(2021),
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: Some(155),
+        },
+    )
+    .await
+    .unwrap();
+
+    let movie_dl = downloads::create_download(
+        &pool,
+        &downloads::NewDownload {
+            media_type: "movie".into(),
+            movie_id: Some(movie.id),
+            tv_show_id: None,
+            season_number: None,
+            episode_number: None,
+            request_id: None,
+            title: "Dune.2021.1080p.BluRay".into(),
+            indexer_name: "Test".into(),
+            info_hash: Some("moviehash123".into()),
+            download_url: "magnet:?xt=urn:btih:moviehash123".into(),
+            size_bytes: 11_000_000,
+        },
+    )
+    .await
+    .unwrap();
+
+    let show = media::upsert_tv_show(
+        &pool,
+        &media::UpsertTvShow {
+            tmdb_id: 95396,
+            imdb_id: None,
+            title: "Severance".into(),
+            original_name: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            first_air_date: Some("2022-02-18".into()),
+            year: Some(2022),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: Some("Returning Series".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let season = media::upsert_season(
+        &pool,
+        &media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 1,
+            name: "Season 1".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: None,
+            episode_count: 2,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    for (ep_num, ep_title) in [(1, "Good News About Hell"), (2, "Half Loop")] {
+        media::upsert_episode(
+            &pool,
+            &media::UpsertEpisode {
+                tv_show_id: show.id,
+                season_id: season.id,
+                season_number: 1,
+                episode_number: ep_num,
+                title: ep_title.into(),
+                overview: String::new(),
+                air_date: None,
+                still_path: None,
+                monitored: true,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let tv_dl = downloads::create_download(
+        &pool,
+        &downloads::NewDownload {
+            media_type: "tv".into(),
+            movie_id: None,
+            tv_show_id: Some(show.id),
+            season_number: Some(1),
+            episode_number: None,
+            request_id: None,
+            title: "Severance.S01.1080p".into(),
+            indexer_name: "Test".into(),
+            info_hash: Some("tvhash456".into()),
+            download_url: "magnet:?xt=urn:btih:tvhash456".into(),
+            size_bytes: 22_000_000,
+        },
+    )
+    .await
+    .unwrap();
+
+    Mock::given(method("GET"))
+        .and(path("/api/v2/torrents/info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "hash": "moviehash123",
+                "name": "Dune.2021.1080p.BluRay",
+                "state": "uploading",
+                "progress": 1.0,
+                "save_path": dl_dir.to_string_lossy(),
+                "content_path": completed_movie.to_string_lossy(),
+                "tags": movie_dl.tag
+            },
+            {
+                "hash": "tvhash456",
+                "name": "Severance.S01.1080p",
+                "state": "uploading",
+                "progress": 1.0,
+                "save_path": dl_dir.to_string_lossy(),
+                "content_path": completed_tv_dir.to_string_lossy(),
+                "tags": tv_dl.tag
+            }
+        ])))
+        .mount(&qbit)
+        .await;
+
+    worker::sync_downloads_once(&state).await.unwrap();
+
+    let received = jellyfin.received_requests().await.unwrap();
+    assert_eq!(
+        received.len(),
+        2,
+        "expected one Jellyfin update per completed download"
+    );
+
+    let all_paths: Vec<String> = received
+        .iter()
+        .flat_map(|req| {
+            let v: serde_json::Value = req.body_json().unwrap();
+            v["Updates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|u| {
+                    assert_eq!(u["UpdateType"], "Created");
+                    u["Path"].as_str().unwrap().to_string()
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
+    assert!(
+        all_paths.contains(&"/jellyfin/movies/Dune (2021)/Dune (2021).mkv".to_string()),
+        "missing movie path in {all_paths:?}"
+    );
+    assert!(
+        all_paths.contains(
+            &"/jellyfin/tv/Severance (2022)/Season 01/Severance - S01E01 - Good News About Hell.mkv"
+                .to_string()
+        ),
+        "missing S01E01 path in {all_paths:?}"
+    );
+    assert!(
+        all_paths.contains(
+            &"/jellyfin/tv/Severance (2022)/Season 01/Severance - S01E02 - Half Loop.mkv"
+                .to_string()
+        ),
+        "missing S01E02 path in {all_paths:?}"
     );
 }

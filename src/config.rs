@@ -339,6 +339,56 @@ impl Default for QbittorrentConfig {
 pub struct NotificationsConfig {
     #[serde(default)]
     pub ntfy: NtfyConfig,
+    #[serde(default)]
+    pub jellyfin: JellyfinConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JellyfinUpdateMode {
+    Targeted,
+    Full,
+}
+
+impl JellyfinUpdateMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Targeted => "targeted",
+            Self::Full => "full",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct JellyfinConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_jellyfin_url")]
+    pub url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_jellyfin_update_mode")]
+    pub update_mode: JellyfinUpdateMode,
+    #[serde(default)]
+    pub remote_movie_directory: Option<PathBuf>,
+    #[serde(default)]
+    pub remote_tv_directory: Option<PathBuf>,
+    #[serde(default = "default_jellyfin_timeout_seconds")]
+    pub timeout_seconds: u64,
+}
+
+impl Default for JellyfinConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: default_jellyfin_url(),
+            api_key: String::new(),
+            update_mode: default_jellyfin_update_mode(),
+            remote_movie_directory: None,
+            remote_tv_directory: None,
+            timeout_seconds: default_jellyfin_timeout_seconds(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -548,6 +598,25 @@ impl Config {
                 ));
             }
         }
+        if self.notifications.jellyfin.timeout_seconds == 0 {
+            return Err(ConfigError::Validation(
+                "notifications.jellyfin.timeout_seconds must be > 0".into(),
+            ));
+        }
+        if self.notifications.jellyfin.enabled {
+            if self.notifications.jellyfin.url.trim().is_empty() {
+                return Err(ConfigError::Validation(
+                    "notifications.jellyfin.url is required when notifications.jellyfin.enabled = true"
+                        .into(),
+                ));
+            }
+            if self.notifications.jellyfin.api_key.trim().is_empty() {
+                return Err(ConfigError::Validation(
+                    "notifications.jellyfin.api_key is required when notifications.jellyfin.enabled = true"
+                        .into(),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -651,5 +720,14 @@ fn default_ntfy_priority() -> u8 {
     3
 }
 fn default_ntfy_timeout_seconds() -> u64 {
+    15
+}
+fn default_jellyfin_url() -> String {
+    "http://127.0.0.1:8096".to_string()
+}
+fn default_jellyfin_update_mode() -> JellyfinUpdateMode {
+    JellyfinUpdateMode::Targeted
+}
+fn default_jellyfin_timeout_seconds() -> u64 {
     15
 }

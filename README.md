@@ -19,6 +19,7 @@ A self-hosted, single-binary Rust alternative to [MediaManager](https://github.c
 - **Multi-language UI (`en`, `es`, extensible)** powered by Topcoat's built-in Fluent (`l10n-fluent`) catalogs under `l10n/{locale}.ftl`, with automatic `Accept-Language` negotiation and a persistent per-user/cookie language switcher
 - **Audio & dub language preferences**: declarative `[media.languages]` defaults in `config.toml` with ordered priorities, dynamic `"original"` resolution against TMDB's `original_language`, Spanish Castellano (`es-ES`) vs. Latino (`es-419`) distinction, Dual/Multi audio bonus, optional strict mode, and Admin per-movie / per-TV-show overrides on detail pages
 - **Push notifications via ntfy**: declarative `[notifications.ntfy]` integration supporting `ntfy.sh` and self-hosted ntfy instances (with optional access token or Basic Auth), per-event toggles (`request_created`, `request_approved`, `request_declined`, `download_grabbed`, `media_available`, `download_failed`), poster previews, click-through links, `/admin/status` health checks, and a one-click test notification button
+- **Jellyfin library notifications**: declarative `[notifications.jellyfin]` integration that automatically notifies Jellyfin when movies or TV episodes finish importing (targeted `POST /Library/Media/Updated` with optional Docker/remote path prefix mapping, or full `POST /Library/Refresh` mode), plus `/admin/status` health checks and a manual refresh button
 
 ## Getting Started (NixOS + `devenv.sh`)
 
@@ -123,6 +124,25 @@ download_failed = true
 ```
 
 Once enabled, verify connectivity and send a test alert from **System (`/admin/status`)**.
+
+## Jellyfin Library Notifications
+
+Mediarr can notify Jellyfin immediately whenever a downloaded movie or TV episode is imported into your library (just like Radarr/Sonarr) via `[notifications.jellyfin]` in `config.toml`:
+
+```toml
+[notifications.jellyfin]
+enabled = true
+url = "http://127.0.0.1:8096"
+api_key = "YOUR_JELLYFIN_API_KEY"
+# "targeted" (default; POST /Library/Media/Updated for imported paths) or "full" (POST /Library/Refresh)
+update_mode = "targeted"
+# Optional remote path prefixes if Jellyfin mounts your libraries at different paths (e.g. Docker):
+# remote_movie_directory = "/media/movies"
+# remote_tv_directory = "/media/tv"
+timeout_seconds = 15
+```
+
+Once enabled, verify Jellyfin connectivity or trigger a manual library scan from **System (`/admin/status`)**.
 
 ## License
 
