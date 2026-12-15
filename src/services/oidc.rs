@@ -15,6 +15,7 @@ use tracing::{info, warn};
 use crate::config::{Config, OidcConfig};
 use crate::db::users::{self, User};
 use crate::integrations::HealthStatus;
+use crate::integrations::transport::ResolvedEndpoint;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct OidcDiscovery {
@@ -75,19 +76,26 @@ impl Audience {
 #[derive(Debug, Clone)]
 pub struct OidcClient {
     http: Client,
+    endpoint: ResolvedEndpoint,
     config: OidcConfig,
     discovery: Arc<RwLock<Option<OidcDiscovery>>>,
 }
 
 impl OidcClient {
     pub fn new(config: OidcConfig) -> anyhow::Result<Self> {
-        let http = Client::builder()
+        let endpoint =
+            ResolvedEndpoint::resolve(&config.issuer_url, config.unix_socket.as_deref(), &[])
+                .context("invalid OIDC endpoint configuration")?;
+        let builder = Client::builder()
             .timeout(Duration::from_secs(15))
-            .user_agent("mediarr/0.1")
+            .user_agent("mediarr/0.1");
+        let http = endpoint
+            .apply_to_builder(builder)?
             .build()
             .context("failed to build OIDC HTTP client")?;
         Ok(Self {
             http,
+            endpoint,
             config,
             discovery: Arc::new(RwLock::new(None)),
         })
@@ -99,6 +107,10 @@ impl OidcClient {
 
     pub fn config(&self) -> &OidcConfig {
         &self.config
+    }
+
+    pub fn display_target(&self) -> &str {
+        &self.endpoint.display_target
     }
 
     pub fn redirect_uri(base_url: &str) -> String {
@@ -113,19 +125,23 @@ impl OidcClient {
             return Ok(cached);
         }
 
-        let issuer = self.config.issuer_url.trim_end_matches('/');
+        let issuer = self.endpoint.base_url.trim_end_matches('/');
         let url = if issuer.ends_with("/.well-known/openid-configuration") {
             issuer.to_string()
         } else {
             format!("{issuer}/.well-known/openid-configuration")
         };
 
-        let doc = self
-            .http
-            .get(&url)
+        let req = self.endpoint.apply_default_headers(self.http.get(&url));
+        let doc = req
             .send()
             .await
-            .with_context(|| format!("failed to fetch OIDC discovery document from {url}"))?
+            .with_context(|| {
+                format!(
+                    "failed to fetch OIDC discovery document from {}",
+                    self.endpoint.display_target
+                )
+            })?
             .error_for_status()
             .context("OIDC discovery endpoint returned an error status")?
             .json::<OidcDiscovery>()
@@ -191,13 +207,19 @@ impl OidcClient {
 
         // Exchange authorization code at token_endpoint using HTTP Basic Auth (Authelia's default `client_secret_basic`)
         // plus form body parameters for broad provider compatibility.
-        let mut token_req = self.http.post(&doc.token_endpoint).form(&[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect_uri.as_str()),
-            ("code_verifier", stored.code_verifier.as_str()),
-            ("client_id", self.config.client_id.trim()),
-        ]);
+        let (token_url, token_fwd_https, token_fwd_host) =
+            self.endpoint.rewrite_url_for_transport(&doc.token_endpoint);
+        let mut token_req = self.endpoint.apply_headers(
+            self.http.post(&token_url).form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", redirect_uri.as_str()),
+                ("code_verifier", stored.code_verifier.as_str()),
+                ("client_id", self.config.client_id.trim()),
+            ]),
+            token_fwd_https,
+            token_fwd_host.as_deref(),
+        );
 
         if !self.config.client_secret.is_empty() {
             token_req = token_req.basic_auth(
@@ -232,13 +254,14 @@ impl OidcClient {
         // Fetch UserInfo endpoint as well — in Authelia + LLDAP, `groups`, `email`, and
         // `preferred_username` are reliably returned from UserInfo even if omitted from id_token.
         if let Some(ref userinfo_url) = doc.userinfo_endpoint {
-            match self
-                .http
-                .get(userinfo_url)
-                .bearer_auth(&token_resp.access_token)
-                .send()
-                .await
-            {
+            let (ui_url, ui_fwd_https, ui_fwd_host) =
+                self.endpoint.rewrite_url_for_transport(userinfo_url);
+            let ui_req = self.endpoint.apply_headers(
+                self.http.get(&ui_url).bearer_auth(&token_resp.access_token),
+                ui_fwd_https,
+                ui_fwd_host.as_deref(),
+            );
+            match ui_req.send().await {
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(ui_claims) = resp.json::<Claims>().await {
                         merge_claims(&mut merged_claims, ui_claims)?;
@@ -272,10 +295,21 @@ impl OidcClient {
             return HealthStatus::healthy("Disabled (local auth mode)");
         }
         match self.discover().await {
-            Ok(doc) => HealthStatus::healthy(format!(
-                "Connected ({} — {})",
-                self.config.display_name, doc.issuer
-            )),
+            Ok(doc) => {
+                if let Some(sock) = self.endpoint.unix_socket_path() {
+                    HealthStatus::healthy(format!(
+                        "Connected ({} — {} via unix:{})",
+                        self.config.display_name,
+                        doc.issuer,
+                        sock.display()
+                    ))
+                } else {
+                    HealthStatus::healthy(format!(
+                        "Connected ({} — {})",
+                        self.config.display_name, doc.issuer
+                    ))
+                }
+            }
             Err(err) => HealthStatus::unhealthy(err.to_string()),
         }
     }

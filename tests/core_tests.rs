@@ -1668,10 +1668,7 @@ fn language_detection_distinguishes_castellano_latino_dual_vose_and_ignores_titl
     assert!(cast_dual.languages.contains(&"es-ES".to_string()));
     assert!(cast_dual.languages.contains(&"en".to_string()));
 
-    let latino = detect_release_audio(
-        "Shrek.2001.1080p.WEB-DL.Latino.H264",
-        &["Shrek"],
-    );
+    let latino = detect_release_audio("Shrek.2001.1080p.WEB-DL.Latino.H264", &["Shrek"]);
     assert_eq!(latino.languages, vec!["es-419".to_string()]);
     assert!(!latino.is_dual, "WEB-DL must not trigger dual audio");
 
@@ -1692,10 +1689,7 @@ fn language_detection_distinguishes_castellano_latino_dual_vose_and_ignores_titl
     );
     assert!(title_word.languages.is_empty());
 
-    let pair = detect_release_audio(
-        "Matrix.1999.1080p.BluRay.[Cast+Ing].mkv",
-        &["The Matrix"],
-    );
+    let pair = detect_release_audio("Matrix.1999.1080p.BluRay.[Cast+Ing].mkv", &["The Matrix"]);
     assert!(pair.is_dual);
     assert!(pair.languages.contains(&"es-ES".to_string()));
     assert!(pair.languages.contains(&"en".to_string()));
@@ -1736,26 +1730,51 @@ fn language_scoring_resolves_original_language_prefers_dubs_and_rejects_wrong_du
         make_rel("lat", "Parasite.2019.1080p.BluRay.Latino.x265", 150),
         make_rel("cast", "Parasite.2019.1080p.BluRay.Castellano.x265", 60),
         make_rel("orig", "Parasite.2019.1080p.BluRay.KOREAN.x265", 40),
-        make_rel("dual", "Parasite.2019.1080p.BluRay.DUAL.Castellano.Korean.x265", 30),
+        make_rel(
+            "dual",
+            "Parasite.2019.1080p.BluRay.DUAL.Castellano.Korean.x265",
+            30,
+        ),
     ];
     let ctx = ReleaseScoringContext {
         accepted_titles: vec!["Parasite"],
         original_language: Some("ko"),
         language_preference: Some(&default_pref),
     };
-    let scored = score_releases_with_context(parasite_releases, &cfg.indexers, ReleaseTarget::Movie, &ctx);
+    let scored =
+        score_releases_with_context(parasite_releases, &cfg.indexers, ReleaseTarget::Movie, &ctx);
     assert_eq!(
         pick_best_release(&scored).unwrap().release.guid,
         "dual",
         "Dual Castellano + Original Korean should beat single-audio releases"
     );
     assert!(
-        scored.iter().find(|r| r.release.guid == "orig").unwrap().score
-            > scored.iter().find(|r| r.release.guid == "cast").unwrap().score,
+        scored
+            .iter()
+            .find(|r| r.release.guid == "orig")
+            .unwrap()
+            .score
+            > scored
+                .iter()
+                .find(|r| r.release.guid == "cast")
+                .unwrap()
+                .score,
         "Original Korean should outrank single-audio Castellano when 'original' is rank 0"
     );
-    assert!(scored.iter().find(|r| r.release.guid == "fr").unwrap().rejected);
-    assert!(scored.iter().find(|r| r.release.guid == "lat").unwrap().rejected);
+    assert!(
+        scored
+            .iter()
+            .find(|r| r.release.guid == "fr")
+            .unwrap()
+            .rejected
+    );
+    assert!(
+        scored
+            .iter()
+            .find(|r| r.release.guid == "lat")
+            .unwrap()
+            .rejected
+    );
 
     // 2. Per-item override for an English movie (Shrek) preferring Castellano dub first
     let dub_override = LanguagePreference {
@@ -1774,11 +1793,30 @@ fn language_scoring_resolves_original_language_prefers_dubs_and_rejects_wrong_du
         original_language: Some("en"),
         language_preference: Some(&dub_override),
     };
-    let scored_shrek =
-        score_releases_with_context(shrek_releases, &cfg.indexers, ReleaseTarget::Movie, &ctx_dub);
-    assert_eq!(pick_best_release(&scored_shrek).unwrap().release.guid, "es_cast");
-    assert!(!scored_shrek.iter().find(|r| r.release.guid == "es_generic").unwrap().rejected);
-    assert!(scored_shrek.iter().find(|r| r.release.guid == "es_lat").unwrap().rejected);
+    let scored_shrek = score_releases_with_context(
+        shrek_releases,
+        &cfg.indexers,
+        ReleaseTarget::Movie,
+        &ctx_dub,
+    );
+    assert_eq!(
+        pick_best_release(&scored_shrek).unwrap().release.guid,
+        "es_cast"
+    );
+    assert!(
+        !scored_shrek
+            .iter()
+            .find(|r| r.release.guid == "es_generic")
+            .unwrap()
+            .rejected
+    );
+    assert!(
+        scored_shrek
+            .iter()
+            .find(|r| r.release.guid == "es_lat")
+            .unwrap()
+            .rejected
+    );
 
     // 3. Strict mode vs non-strict fallback when only unmarked original exists and override asks only for es-ES
     let strict_pref = LanguagePreference {
@@ -1802,7 +1840,10 @@ fn language_scoring_resolves_original_language_prefers_dubs_and_rejects_wrong_du
             language_preference: Some(&strict_pref),
         },
     );
-    assert!(pick_best_release(&strict_res).is_none(), "strict mode should reject unmarked release");
+    assert!(
+        pick_best_release(&strict_res).is_none(),
+        "strict mode should reject unmarked release"
+    );
 
     let fallback_res = score_releases_with_context(
         unmarked_only,
@@ -1814,7 +1855,10 @@ fn language_scoring_resolves_original_language_prefers_dubs_and_rejects_wrong_du
             language_preference: Some(&fallback_pref),
         },
     );
-    assert!(pick_best_release(&fallback_res).is_some(), "non-strict mode should allow unmarked fallback");
+    assert!(
+        pick_best_release(&fallback_res).is_some(),
+        "non-strict mode should allow unmarked fallback"
+    );
 
     // 4. Localized Spanish title + original English title both match release titles
     let dark_knight = vec![make_rel("dk", "The.Dark.Knight.2008.1080p.BluRay.x265", 50)];
@@ -2802,4 +2846,795 @@ async fn jellyfin_notified_when_worker_auto_imports_movie_and_tv() {
         ),
         "missing S01E02 path in {all_paths:?}"
     );
+}
+
+#[test]
+fn config_unix_socket_server_and_integrations_validate() {
+    // 1. Server UDS with octal string mode ("0660") and omitted host/port
+    let cfg = Config::parse_str(
+        r#"
+[server]
+host = ""
+port = 0
+unix_socket = "/run/mediarr/mediarr.sock"
+unix_socket_mode = "0660"
+base_url = "https://mediarr.example.com"
+
+[notifications.jellyfin]
+enabled = true
+url = ""
+unix_socket = "/run/jellyfin/jellyfin.sock"
+api_key = "jf-key"
+
+[notifications.ntfy]
+enabled = true
+url = ""
+unix_socket = "/run/ntfy/ntfy.sock"
+topic = "mediarr"
+
+[auth.oidc]
+enabled = true
+issuer_url = "https://auth.example.com"
+unix_socket = "/run/authelia/authelia.sock"
+client_id = "mediarr"
+
+[indexers.prowlarr]
+url = "unix:///run/prowlarr/prowlarr.sock"
+api_key = "prowlarr-key"
+
+[downloads.qbittorrent]
+url = "unix:///run/qbittorrent/qbittorrent.sock"
+"#,
+    )
+    .expect("valid UDS config should parse and validate");
+
+    assert_eq!(
+        cfg.server.unix_socket_path().unwrap().to_str().unwrap(),
+        "/run/mediarr/mediarr.sock"
+    );
+    assert_eq!(cfg.server.unix_socket_mode, Some(0o660));
+    assert_eq!(
+        cfg.server.listen_display(),
+        "unix:/run/mediarr/mediarr.sock (mode 0660)"
+    );
+
+    // 2. Integer octal mode (0o640) and "0o600" string mode both parse cleanly
+    let cfg_int = Config::parse_str(
+        r#"
+[server]
+unix_socket = "/run/mediarr/mediarr.sock"
+unix_socket_mode = 0o640
+"#,
+    )
+    .unwrap();
+    assert_eq!(cfg_int.server.unix_socket_mode, Some(0o640));
+
+    let cfg_prefixed = Config::parse_str(
+        r#"
+[server]
+unix_socket = "/run/mediarr/mediarr.sock"
+unix_socket_mode = "0o600"
+"#,
+    )
+    .unwrap();
+    assert_eq!(cfg_prefixed.server.unix_socket_mode, Some(0o600));
+
+    // 3. Invalid octal string or out-of-range mode is rejected
+    assert!(
+        Config::parse_str(
+            r#"
+[server]
+unix_socket = "/run/mediarr/mediarr.sock"
+unix_socket_mode = "0999"
+"#
+        )
+        .is_err()
+    );
+    let err_range = Config::parse_str(
+        r#"
+[server]
+unix_socket = "/run/mediarr/mediarr.sock"
+unix_socket_mode = 0o10000
+"#,
+    )
+    .unwrap_err();
+    assert!(err_range.to_string().contains("unix_socket_mode"));
+
+    // 4. Empty unix_socket is rejected
+    let err_empty = Config::parse_str(
+        r#"
+[server]
+unix_socket = "   "
+"#,
+    )
+    .unwrap_err();
+    assert!(err_empty.to_string().contains("server.unix_socket"));
+
+    // 5. Configuring both unix_socket and unix:// URL is rejected
+    let err_both = Config::parse_str(
+        r#"
+[notifications.jellyfin]
+enabled = true
+url = "unix:///run/jellyfin/a.sock"
+unix_socket = "/run/jellyfin/b.sock"
+api_key = "secret"
+"#,
+    )
+    .unwrap_err();
+    assert!(err_both.to_string().contains("not both"));
+
+    // 6. OIDC rejects unix:// in issuer_url (must remain external HTTP(S) URL + unix_socket)
+    let err_oidc_url = Config::parse_str(
+        r#"
+[auth.oidc]
+enabled = true
+issuer_url = "unix:///run/authelia/authelia.sock"
+client_id = "mediarr"
+"#,
+    )
+    .unwrap_err();
+    assert!(err_oidc_url.to_string().contains("auth.oidc.issuer_url"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn jellyfin_client_communicates_over_unix_domain_socket() {
+    use std::sync::{Arc, Mutex};
+
+    use topcoat::context::{Cx, context};
+    use topcoat::router::request::headers;
+    use topcoat::router::response::Response;
+    use topcoat::router::{Body, Method, OriginPolicy, RouteFn, Router, to_bytes};
+
+    type CapturedJson = Arc<Mutex<Vec<serde_json::Value>>>;
+
+    let tmp = TempDir::new().unwrap();
+    let sock_path = tmp.path().join("jellyfin.sock");
+    let captured_updates: CapturedJson = Arc::new(Mutex::new(Vec::new()));
+
+    let router = Router::builder()
+        .with(OriginPolicy::dangerous_disable())
+        .with(captured_updates.clone())
+        .route(RouteFn::new(
+            Method::GET,
+            "/System/Info",
+            |cx: &Cx, _body: Body| {
+                let auth = headers(cx)
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                Box::pin(async move {
+                    assert!(auth.contains("Token=\"jf-uds-key\""));
+                    Ok(Response::builder()
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(
+                            r#"{"ServerName":"Local UDS Jellyfin","Version":"10.10.7"}"#,
+                        ))?)
+                })
+            },
+        ))
+        .route(RouteFn::new(
+            Method::POST,
+            "/Library/Media/Updated",
+            |cx: &Cx, body: Body| {
+                let store = context::<CapturedJson>(cx).clone();
+                Box::pin(async move {
+                    let bytes = to_bytes(body, usize::MAX).await?;
+                    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    store.lock().unwrap().push(json);
+                    Ok(Response::builder().status(204).body(Body::empty())?)
+                })
+            },
+        ))
+        .route(RouteFn::new(
+            Method::GET,
+            "/jellyfin/System/Info",
+            |_cx: &Cx, _body: Body| {
+                Box::pin(async move {
+                    Ok(Response::builder()
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(
+                            r#"{"ServerName":"Subpath UDS Jellyfin","Version":"10.10.7"}"#,
+                        ))?)
+                })
+            },
+        ))
+        .build();
+
+    let (listener, _guard) = mediarr::server::bind_unix_listener(&sock_path, None).unwrap();
+    let server = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    // 1. Default URL + unix_socket
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.notifications.jellyfin.enabled = true;
+    cfg.notifications.jellyfin.unix_socket = Some(sock_path.clone());
+    cfg.notifications.jellyfin.api_key = "jf-uds-key".into();
+    let client = JellyfinClient::new(cfg.notifications.jellyfin.clone()).unwrap();
+    assert_eq!(
+        client.display_target(),
+        format!("unix:{}", sock_path.display())
+    );
+
+    let health = client.health_check().await;
+    assert!(
+        health.ok,
+        "expected healthy Jellyfin UDS: {}",
+        health.message
+    );
+    assert!(health.message.contains("Local UDS Jellyfin v10.10.7"));
+
+    let media_cfg = MediaConfig {
+        movie_directory: tmp.path().join("movies"),
+        ..MediaConfig::default()
+    };
+    let imported = media_cfg
+        .movie_directory
+        .join("Dune (2021)/Dune (2021).mkv");
+    client
+        .notify_imported(&media_cfg, "movie", std::slice::from_ref(&imported))
+        .await
+        .unwrap();
+    {
+        let updates = captured_updates.lock().unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(
+            updates[0]["Updates"][0]["Path"].as_str().unwrap(),
+            imported.to_string_lossy()
+        );
+    }
+
+    // 2. Custom BaseUrl path (/jellyfin) + unix_socket
+    let mut subpath_cfg = cfg.notifications.jellyfin.clone();
+    subpath_cfg.url = "http://localhost/jellyfin".into();
+    let subpath_client = JellyfinClient::new(subpath_cfg).unwrap();
+    let sub_health = subpath_client.health_check().await;
+    assert!(
+        sub_health.ok,
+        "expected subpath UDS healthy: {}",
+        sub_health.message
+    );
+    assert!(sub_health.message.contains("Subpath UDS Jellyfin"));
+
+    // 3. url = "unix:///..." shorthand
+    let mut url_cfg = cfg.notifications.jellyfin.clone();
+    url_cfg.unix_socket = None;
+    url_cfg.url = format!("unix://{}", sock_path.display());
+    let url_client = JellyfinClient::new(url_cfg).unwrap();
+    let url_health = url_client.health_check().await;
+    assert!(
+        url_health.ok,
+        "expected unix:// URL healthy: {}",
+        url_health.message
+    );
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ntfy_client_communicates_over_unix_domain_socket() {
+    use std::sync::{Arc, Mutex};
+
+    use topcoat::context::{Cx, context};
+    use topcoat::router::request::headers;
+    use topcoat::router::response::Response;
+    use topcoat::router::{Body, Method, OriginPolicy, RouteFn, Router, to_bytes};
+
+    type CapturedHeaders = Arc<Mutex<Vec<(String, String, String)>>>;
+
+    let tmp = TempDir::new().unwrap();
+    let sock_path = tmp.path().join("ntfy.sock");
+    let captured_headers: CapturedHeaders = Arc::new(Mutex::new(Vec::new()));
+
+    let router = Router::builder()
+        .with(OriginPolicy::dangerous_disable())
+        .with(captured_headers.clone())
+        .route(RouteFn::new(
+            Method::GET,
+            "/v1/health",
+            |cx: &Cx, _body: Body| {
+                let auth = headers(cx)
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                Box::pin(async move {
+                    assert_eq!(auth, "Bearer tk_uds_test");
+                    Ok(Response::builder()
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(r#"{"healthy":true}"#))?)
+                })
+            },
+        ))
+        .route(RouteFn::new(Method::POST, "/", |cx: &Cx, body: Body| {
+            let store = context::<CapturedHeaders>(cx).clone();
+            let host = headers(cx)
+                .get("host")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let fwd_proto = headers(cx)
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let fwd_host = headers(cx)
+                .get("x-forwarded-host")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            Box::pin(async move {
+                let bytes = to_bytes(body, usize::MAX).await?;
+                let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(json["topic"], "mediarr-uds");
+                assert_eq!(json["title"], "Hello UDS");
+                store.lock().unwrap().push((host, fwd_proto, fwd_host));
+                Ok(Response::builder()
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"id":"ok-1"}"#))?)
+            })
+        }))
+        .build();
+
+    let (listener, _guard) = mediarr::server::bind_unix_listener(&sock_path, None).unwrap();
+    let server = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    // 1. Default URL ("https://ntfy.sh") + unix_socket MUST NOT attempt TLS over UDS
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.notifications.ntfy.enabled = true;
+    cfg.notifications.ntfy.unix_socket = Some(sock_path.clone());
+    cfg.notifications.ntfy.topic = "mediarr-uds".into();
+    cfg.notifications.ntfy.token = "tk_uds_test".into();
+    let client = NtfyClient::new(cfg.notifications.ntfy.clone()).unwrap();
+    assert_eq!(
+        client.display_target(),
+        format!("unix:{}", sock_path.display())
+    );
+
+    let health = client.health_check().await;
+    assert!(health.ok, "expected healthy ntfy UDS: {}", health.message);
+    client
+        .send(NtfyPayload {
+            title: "Hello UDS".into(),
+            message: "Sent over Unix socket".into(),
+            priority: None,
+            tags: vec![],
+            click: None,
+            attach: None,
+        })
+        .await
+        .unwrap();
+
+    // 2. Custom HTTPS URL + unix_socket downgrades to plain HTTP on socket & sets X-Forwarded-*
+    let mut https_cfg = cfg.notifications.ntfy.clone();
+    https_cfg.url = "https://ntfy.example.com".into();
+    let https_client = NtfyClient::new(https_cfg).unwrap();
+    https_client
+        .send(NtfyPayload {
+            title: "Hello UDS".into(),
+            message: "Sent with forwarded headers".into(),
+            priority: None,
+            tags: vec![],
+            click: None,
+            attach: None,
+        })
+        .await
+        .unwrap();
+
+    {
+        let seen = captured_headers.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0], ("localhost".into(), "".into(), "".into()));
+        assert_eq!(
+            seen[1],
+            (
+                "ntfy.example.com".into(),
+                "https".into(),
+                "ntfy.example.com".into()
+            )
+        );
+    }
+
+    // 3. url = "unix:///..." shorthand
+    let mut url_cfg = cfg.notifications.ntfy.clone();
+    url_cfg.unix_socket = None;
+    url_cfg.url = format!("unix://{}", sock_path.display());
+    let url_client = NtfyClient::new(url_cfg).unwrap();
+    assert!(url_client.health_check().await.ok);
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn oidc_client_communicates_over_unix_domain_socket_while_preserving_https_browser_redirect()
+{
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use mediarr::services::oidc::OidcClient;
+    use topcoat::context::Cx;
+    use topcoat::router::request::headers;
+    use topcoat::router::response::Response;
+    use topcoat::router::{Body, Method, OriginPolicy, RouteFn, Router, to_bytes};
+
+    let tmp = TempDir::new().unwrap();
+    let sock_path = tmp.path().join("authelia.sock");
+
+    let router = Router::builder()
+        .with(OriginPolicy::dangerous_disable())
+        .route(RouteFn::new(
+            Method::GET,
+            "/.well-known/openid-configuration",
+            move |cx: &Cx, _body: Body| {
+                let host = headers(cx)
+                    .get("host")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let proto = headers(cx)
+                    .get("x-forwarded-proto")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let fwd_host = headers(cx)
+                    .get("x-forwarded-host")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                Box::pin(async move {
+                    assert_eq!(host, "auth.example.com");
+                    assert_eq!(proto, "https");
+                    assert_eq!(fwd_host, "auth.example.com");
+                    let doc = serde_json::json!({
+                        "issuer": "https://auth.example.com",
+                        "authorization_endpoint": "https://auth.example.com/api/oidc/authorization",
+                        "token_endpoint": "https://auth.example.com/api/oidc/token",
+                        "userinfo_endpoint": "https://auth.example.com/api/oidc/userinfo",
+                        "end_session_endpoint": "https://auth.example.com/logout"
+                    });
+                    Ok(Response::builder()
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(doc.to_string()))?)
+                })
+            },
+        ))
+        .route(RouteFn::new(
+            Method::POST,
+            "/api/oidc/token",
+            move |cx: &Cx, body: Body| {
+                let proto = headers(cx)
+                    .get("x-forwarded-proto")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                Box::pin(async move {
+                    assert_eq!(proto, "https");
+                    let body_bytes = to_bytes(body, usize::MAX).await?;
+                    let body_str = String::from_utf8_lossy(&body_bytes);
+                    assert!(body_str.contains("code=auth-code-123"));
+
+                    // Encode a JWT whose payload matches issuer & client_id
+                    let header_b64 = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
+                    let payload_b64 = URL_SAFE_NO_PAD.encode(
+                        serde_json::json!({
+                            "sub": "oidc-uds-user-1",
+                            "iss": "https://auth.example.com",
+                            "aud": "mediarr",
+                            "exp": chrono::Utc::now().timestamp() + 300,
+                            "email": "uds@example.com",
+                            "preferred_username": "uds_admin"
+                        })
+                        .to_string()
+                        .as_bytes(),
+                    );
+                    let id_token = format!("{header_b64}.{payload_b64}.sig");
+                    let resp = serde_json::json!({
+                        "access_token": "at-uds-123",
+                        "id_token": id_token
+                    });
+                    Ok(Response::builder()
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(resp.to_string()))?)
+                })
+            },
+        ))
+        .route(RouteFn::new(
+            Method::GET,
+            "/api/oidc/userinfo",
+            move |cx: &Cx, _body: Body| {
+                let auth = headers(cx)
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let proto = headers(cx)
+                    .get("x-forwarded-proto")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                Box::pin(async move {
+                    assert_eq!(auth, "Bearer at-uds-123");
+                    assert_eq!(proto, "https");
+                    let ui = serde_json::json!({
+                        "sub": "oidc-uds-user-1",
+                        "email": "uds@example.com",
+                        "preferred_username": "uds_admin",
+                        "groups": ["mediarr_admin"]
+                    });
+                    Ok(Response::builder()
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(ui.to_string()))?)
+                })
+            },
+        ))
+        .build();
+
+    let (listener, _guard) = mediarr::server::bind_unix_listener(&sock_path, None).unwrap();
+    let server = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.server.base_url = "https://mediarr.example.com".into();
+    cfg.auth.oidc.enabled = true;
+    cfg.auth.oidc.issuer_url = "https://auth.example.com".into();
+    cfg.auth.oidc.unix_socket = Some(sock_path.clone());
+    cfg.auth.oidc.client_id = "mediarr".into();
+    cfg.auth.oidc.client_secret = "oidc-secret".into();
+    cfg.auth.oidc.admin_groups = vec!["mediarr_admin".into()];
+
+    let oidc = OidcClient::new(cfg.auth.oidc.clone()).unwrap();
+    let pool = db::connect_in_memory().await.unwrap();
+
+    // Health check reports UDS transport
+    let health = oidc.health_check().await;
+    assert!(health.ok, "expected healthy OIDC UDS: {}", health.message);
+    assert!(health.message.contains("via unix:"));
+
+    // Browser redirect URL MUST remain public HTTPS
+    let auth_url = oidc.begin_login(&pool, &cfg.server.base_url).await.unwrap();
+    assert!(
+        auth_url.starts_with("https://auth.example.com/api/oidc/authorization?"),
+        "expected public HTTPS authorization redirect, got {auth_url}"
+    );
+    let state_param = auth_url
+        .split('&')
+        .find_map(|p| p.strip_prefix("state="))
+        .expect("state query param missing")
+        .to_string();
+
+    // Complete callback over UDS (token + userinfo endpoints downgraded to plain HTTP on UDS)
+    let user = oidc
+        .finish_login(&pool, &cfg, "auth-code-123", &state_param)
+        .await
+        .unwrap();
+    assert_eq!(user.username, "uds_admin");
+    assert_eq!(user.role, "admin");
+    assert_eq!(
+        oidc.end_session_url().await.as_deref(),
+        Some("https://auth.example.com/logout")
+    );
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn prowlarr_client_communicates_over_unix_domain_socket_and_follows_external_tcp_redirects() {
+    use topcoat::context::{Cx, context};
+    use topcoat::router::request::headers;
+    use topcoat::router::response::Response;
+    use topcoat::router::{Body, Method, OriginPolicy, RouteFn, Router};
+
+    // External tracker over TCP that serves a real bencoded .torrent payload
+    let external_tracker = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/dl/movie.torrent"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Type", "application/x-bittorrent")
+                .set_body_bytes(b"d8:announce19:http://tracker.test4:infod4:name4:testee".to_vec()),
+        )
+        .mount(&external_tracker)
+        .await;
+    let external_url = format!("{}/dl/movie.torrent", external_tracker.uri());
+
+    // Local Prowlarr over UDS
+    let tmp = TempDir::new().unwrap();
+    let sock_path = tmp.path().join("prowlarr.sock");
+
+    let router = Router::builder()
+        .with(OriginPolicy::dangerous_disable())
+        .with(external_url)
+        .route(RouteFn::new(
+            Method::GET,
+            "/api/v1/system/status",
+            |cx: &Cx, _body: Body| {
+                let key = headers(cx)
+                    .get("x-api-key")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                Box::pin(async move {
+                    assert_eq!(key, "prowlarr-uds-key");
+                    Ok(Response::builder()
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(r#"{"version":"1.32.0"}"#))?)
+                })
+            },
+        ))
+        .route(RouteFn::new(
+            Method::GET,
+            "/api/v1/search",
+            |_cx: &Cx, _body: Body| {
+                Box::pin(async move {
+                    let body = serde_json::json!([{
+                        "guid": "uds-tor-1",
+                        "title": "Dune.2021.1080p.BluRay.x265",
+                        "indexer": "UdsTracker",
+                        "indexerId": 1,
+                        "size": 4500000000i64,
+                        "seeders": 25,
+                        "protocol": "torrent",
+                        "downloadUrl": "http://localhost/1/download?link=abc"
+                    }]);
+                    Ok(Response::builder()
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(body.to_string()))?)
+                })
+            },
+        ))
+        .route(RouteFn::new(
+            Method::GET,
+            "/1/download",
+            |cx: &Cx, _body: Body| {
+                let loc = context::<String>(cx).clone();
+                let key = headers(cx)
+                    .get("x-api-key")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                Box::pin(async move {
+                    assert_eq!(key, "prowlarr-uds-key");
+                    Ok(Response::builder()
+                        .status(302)
+                        .header("Location", loc)
+                        .body(Body::empty())?)
+                })
+            },
+        ))
+        .build();
+
+    let (listener, _guard) = mediarr::server::bind_unix_listener(&sock_path, None).unwrap();
+    let server = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.indexers.prowlarr.unix_socket = Some(sock_path.clone());
+    cfg.indexers.prowlarr.api_key = "prowlarr-uds-key".into();
+
+    let client = ProwlarrClient::new(cfg.indexers.prowlarr).unwrap();
+    let health = client.health_check().await;
+    assert!(
+        health.ok,
+        "expected healthy Prowlarr UDS: {}",
+        health.message
+    );
+    assert!(health.message.contains("1.32.0"));
+
+    let releases = client.search_movie("Dune", Some(2021), None).await.unwrap();
+    assert_eq!(releases.len(), 1);
+    let dl_url = releases[0].preferred_download_link().unwrap();
+
+    // Resolves Prowlarr UDS download URL -> 302 redirect to external TCP tracker -> .torrent bytes
+    let payload = client.resolve_download(dl_url, "Dune.2021").await.unwrap();
+    match payload {
+        TorrentPayload::TorrentFile { filename, bytes } => {
+            assert_eq!(filename, "Dune.2021.torrent");
+            assert!(bytes.starts_with(b"d8:announce"));
+        }
+        other => panic!("expected TorrentFile, got {other:?}"),
+    }
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn qbittorrent_client_communicates_over_unix_domain_socket() {
+    use topcoat::context::Cx;
+    use topcoat::router::request::headers;
+    use topcoat::router::response::Response;
+    use topcoat::router::{Body, Method, OriginPolicy, RouteFn, Router};
+
+    let tmp = TempDir::new().unwrap();
+    let sock_path = tmp.path().join("qbit.sock");
+
+    let router = Router::builder()
+        .with(OriginPolicy::dangerous_disable())
+        .route(RouteFn::new(
+            Method::POST,
+            "/api/v2/auth/login",
+            move |cx: &Cx, _body: Body| {
+                let origin = headers(cx)
+                    .get("origin")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                Box::pin(async move {
+                    assert_eq!(origin, "http://localhost");
+                    Ok(Response::builder()
+                        .status(204)
+                        .header("Set-Cookie", "SID=uds-qbit-sid; Path=/")
+                        .body(Body::empty())?)
+                })
+            },
+        ))
+        .route(RouteFn::new(
+            Method::POST,
+            "/api/v2/torrents/add",
+            move |cx: &Cx, _body: Body| {
+                let cookie = headers(cx)
+                    .get("cookie")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                Box::pin(async move {
+                    if !cookie.contains("SID=uds-qbit-sid") {
+                        return Ok(Response::builder().status(403).body(Body::empty())?);
+                    }
+                    Ok(Response::builder().status(200).body(Body::from("Ok."))?)
+                })
+            },
+        ))
+        .route(RouteFn::new(
+            Method::GET,
+            "/api/v2/app/version",
+            move |cx: &Cx, _body: Body| {
+                let cookie = headers(cx)
+                    .get("cookie")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                Box::pin(async move {
+                    if !cookie.contains("SID=uds-qbit-sid") {
+                        return Ok(Response::builder().status(403).body(Body::empty())?);
+                    }
+                    Ok(Response::builder().status(200).body(Body::from("v5.3.0"))?)
+                })
+            },
+        ))
+        .build();
+
+    let (listener, _guard) = mediarr::server::bind_unix_listener(&sock_path, None).unwrap();
+    let server = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.downloads.qbittorrent.unix_socket = Some(sock_path.clone());
+    cfg.downloads.qbittorrent.username = "admin".into();
+    cfg.downloads.qbittorrent.password = "adminpass".into();
+
+    let client = QbittorrentClient::new(cfg.downloads.qbittorrent).unwrap();
+    client
+        .add_torrent_url("magnet:?xt=urn:btih:uds123", "mediarr-movies", "mediarr-9")
+        .await
+        .expect("should auto-login over UDS and add torrent");
+
+    let health = client.health_check().await;
+    assert!(
+        health.ok,
+        "expected healthy qBittorrent UDS: {}",
+        health.message
+    );
+    assert!(health.message.contains("v5.3.0"));
+
+    server.abort();
 }

@@ -6,12 +6,14 @@ use reqwest::header::ACCEPT;
 use reqwest::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
 
-use crate::config::NtfyConfig;
+use crate::config::{DEFAULT_NTFY_URL, NtfyConfig};
 use crate::integrations::HealthStatus;
+use crate::integrations::transport::ResolvedEndpoint;
 
 #[derive(Clone)]
 pub struct NtfyClient {
     http: Client,
+    endpoint: ResolvedEndpoint,
     config: NtfyConfig,
 }
 
@@ -19,7 +21,7 @@ impl fmt::Debug for NtfyClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NtfyClient")
             .field("enabled", &self.config.enabled)
-            .field("url", &self.config.url)
+            .field("target", &self.endpoint.display_target)
             .field("topic", &self.config.topic)
             .field("auth", &self.auth_mode())
             .field("priority", &self.config.priority)
@@ -63,22 +65,36 @@ struct NtfyErrorResponse {
 
 impl NtfyClient {
     pub fn new(config: NtfyConfig) -> anyhow::Result<Self> {
-        let http = Client::builder()
+        let endpoint = ResolvedEndpoint::resolve(
+            &config.url,
+            config.unix_socket.as_deref(),
+            &[DEFAULT_NTFY_URL],
+        )
+        .context("invalid ntfy endpoint configuration")?;
+        let builder = Client::builder()
             .timeout(Duration::from_secs(config.timeout_seconds))
-            .user_agent("mediarr/0.1")
+            .user_agent("mediarr/0.1");
+        let http = endpoint
+            .apply_to_builder(builder)?
             .build()
             .context("failed to build ntfy HTTP client")?;
-        Ok(Self { http, config })
+        Ok(Self {
+            http,
+            endpoint,
+            config,
+        })
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.config.enabled
-            && !self.config.url.trim().is_empty()
-            && !self.config.topic.trim().is_empty()
+        self.config.enabled && self.endpoint.is_configured() && !self.config.topic.trim().is_empty()
     }
 
     pub fn config(&self) -> &NtfyConfig {
         &self.config
+    }
+
+    pub fn display_target(&self) -> &str {
+        &self.endpoint.display_target
     }
 
     pub fn auth_mode(&self) -> &'static str {
@@ -92,6 +108,7 @@ impl NtfyClient {
     }
 
     fn apply_auth(&self, req: RequestBuilder) -> RequestBuilder {
+        let req = self.endpoint.apply_default_headers(req);
         let token = self.config.token.trim();
         if !token.is_empty() {
             return req.bearer_auth(token);
@@ -108,8 +125,7 @@ impl NtfyClient {
             bail!("ntfy notifications are not enabled or configured in config.toml");
         }
 
-        let base = self.config.url.trim().trim_end_matches('/');
-        let url = format!("{base}/");
+        let url = self.endpoint.url_for_path("/");
 
         let mut tags = Vec::new();
         for tag in payload
@@ -138,11 +154,12 @@ impl NtfyClient {
             .post(&url)
             .header(ACCEPT, "application/json")
             .json(&body);
-        let resp = self
-            .apply_auth(req)
-            .send()
-            .await
-            .with_context(|| format!("failed to send ntfy notification to {base}"))?;
+        let resp = self.apply_auth(req).send().await.with_context(|| {
+            format!(
+                "failed to send ntfy notification to {}",
+                self.endpoint.display_target
+            )
+        })?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -171,8 +188,7 @@ impl NtfyClient {
             return HealthStatus::unhealthy("URL or topic not configured in config.toml");
         }
 
-        let base = self.config.url.trim().trim_end_matches('/');
-        let url = format!("{base}/v1/health");
+        let url = self.endpoint.url_for_path("/v1/health");
         let req = self.http.get(&url).header(ACCEPT, "application/json");
 
         match self.apply_auth(req).send().await {

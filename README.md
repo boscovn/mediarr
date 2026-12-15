@@ -18,8 +18,9 @@ A self-hosted, single-binary Rust alternative to [MediaManager](https://github.c
 - **Server-Side Rendered UI** with Topcoat `#[page]` / `#[layout]` / `#[component]` / `#[shard]` and Tailwind CSS v4
 - **Multi-language UI (`en`, `es`, extensible)** powered by Topcoat's built-in Fluent (`l10n-fluent`) catalogs under `l10n/{locale}.ftl`, with automatic `Accept-Language` negotiation and a persistent per-user/cookie language switcher
 - **Audio & dub language preferences**: declarative `[media.languages]` defaults in `config.toml` with ordered priorities, dynamic `"original"` resolution against TMDB's `original_language`, Spanish Castellano (`es-ES`) vs. Latino (`es-419`) distinction, Dual/Multi audio bonus, optional strict mode, and Admin per-movie / per-TV-show overrides on detail pages
-- **Push notifications via ntfy**: declarative `[notifications.ntfy]` integration supporting `ntfy.sh` and self-hosted ntfy instances (with optional access token or Basic Auth), per-event toggles (`request_created`, `request_approved`, `request_declined`, `download_grabbed`, `media_available`, `download_failed`), poster previews, click-through links, `/admin/status` health checks, and a one-click test notification button
-- **Jellyfin library notifications**: declarative `[notifications.jellyfin]` integration that automatically notifies Jellyfin when movies or TV episodes finish importing (targeted `POST /Library/Media/Updated` with optional Docker/remote path prefix mapping, or full `POST /Library/Refresh` mode), plus `/admin/status` health checks and a manual refresh button
+- **Push notifications via ntfy**: declarative `[notifications.ntfy]` integration supporting `ntfy.sh` and self-hosted ntfy instances (TCP or Unix domain sockets, with optional access token or Basic Auth), per-event toggles (`request_created`, `request_approved`, `request_declined`, `download_grabbed`, `media_available`, `download_failed`), poster previews, click-through links, `/admin/status` health checks, and a one-click test notification button
+- **Jellyfin library notifications**: declarative `[notifications.jellyfin]` integration that automatically notifies Jellyfin when movies or TV episodes finish importing (targeted `POST /Library/Media/Updated` with optional Docker/remote path prefix mapping, or full `POST /Library/Refresh` mode; supports TCP or Kestrel Unix domain sockets), plus `/admin/status` health checks and a manual refresh button
+- **Unix Domain Socket (UDS) support**: listen on a local Unix domain socket instead of a TCP port (`[server].unix_socket` + optional `unix_socket_mode`), and connect to self-hosted integrations over UDS (Jellyfin, ntfy, Authelia/OIDC, Prowlarr, qBittorrent)
 
 ## Getting Started (NixOS + `devenv.sh`)
 
@@ -143,6 +144,41 @@ timeout_seconds = 15
 ```
 
 Once enabled, verify Jellyfin connectivity or trigger a manual library scan from **System (`/admin/status`)**.
+
+## Unix Domain Sockets (UDS)
+
+Mediarr can bind its HTTP server to a local Unix domain socket instead of a TCP port (ideal behind Nginx, Caddy, or Traefik on the same host):
+
+```toml
+[server]
+unix_socket = "/run/mediarr/mediarr.sock"
+unix_socket_mode = "0660" # optional octal permissions (string or 0o660)
+base_url = "https://mediarr.example.com"
+```
+
+Self-hosted integrations can also communicate over Unix domain sockets via `unix_socket` (or `url = "unix:///path/to.sock"` for Jellyfin, ntfy, Prowlarr, and qBittorrent):
+
+```toml
+[notifications.jellyfin]
+enabled = true
+unix_socket = "/run/jellyfin/jellyfin.sock"
+# Optional: keep `url = "http://localhost/jellyfin"` if Jellyfin uses a custom BaseUrl.
+api_key = "YOUR_JELLYFIN_API_KEY"
+
+[notifications.ntfy]
+enabled = true
+unix_socket = "/run/ntfy/ntfy.sock"
+topic = "my-mediarr-alerts"
+
+[auth.oidc]
+enabled = true
+issuer_url = "https://auth.example.com" # public HTTPS URL for browser redirects & iss validation
+unix_socket = "/run/authelia/authelia.sock" # local UDS for discovery/token/userinfo calls
+client_id = "mediarr"
+client_secret = "YOUR_CLIENT_SECRET"
+```
+
+`[indexers.prowlarr]` and `[downloads.qbittorrent]` also accept `unix_socket` (or `unix://` URLs) if exposed via Kestrel or a local socket bridge (`socat`); Prowlarr automatically uses standard TCP/HTTPS when a download link redirects to an external tracker.
 
 ## License
 

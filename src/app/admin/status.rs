@@ -53,8 +53,12 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let cfg = &state.config;
     let oidc_name = cfg.auth.oidc.display_name.as_str();
     let auth_mode = match (cfg.auth.local_enabled, cfg.auth.oidc.enabled) {
-        (true, true) => strip_isolates(&t!(admin_status_auth_local_oidc, provider: oidc_name).resolve(cx)),
-        (false, true) => strip_isolates(&t!(admin_status_auth_oidc_only, provider: oidc_name).resolve(cx)),
+        (true, true) => {
+            strip_isolates(&t!(admin_status_auth_local_oidc, provider: oidc_name).resolve(cx))
+        }
+        (false, true) => {
+            strip_isolates(&t!(admin_status_auth_oidc_only, provider: oidc_name).resolve(cx))
+        }
         (true, false) => t!(admin_status_auth_local).resolve(cx).into_owned(),
         (false, false) => t!(admin_status_auth_none).resolve(cx).into_owned(),
     };
@@ -62,33 +66,51 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let default_lang_pref = LanguagePreference::from_config(&cfg.media.languages);
     let default_lang_summary = format_preference_summary(&default_lang_pref, None, &ui_locale);
     let ntfy_summary = if state.ntfy.is_enabled() {
-        format!(
-            "{}/{} (auth: {}, priority: {})",
-            cfg.notifications.ntfy.url.trim().trim_end_matches('/'),
-            cfg.notifications.ntfy.topic.trim(),
-            state.ntfy.auth_mode(),
-            cfg.notifications.ntfy.priority
-        )
+        let target = state.ntfy.display_target();
+        if target.contains("unix:") {
+            format!(
+                "{} (topic: {}, auth: {}, priority: {})",
+                target,
+                cfg.notifications.ntfy.topic.trim(),
+                state.ntfy.auth_mode(),
+                cfg.notifications.ntfy.priority
+            )
+        } else {
+            format!(
+                "{}/{} (auth: {}, priority: {})",
+                target,
+                cfg.notifications.ntfy.topic.trim(),
+                state.ntfy.auth_mode(),
+                cfg.notifications.ntfy.priority
+            )
+        }
     } else {
         t!(admin_status_ntfy_disabled).resolve(cx).into_owned()
     };
     let jellyfin_summary = if state.jellyfin.is_enabled() {
         format!(
             "{} (mode: {})",
-            cfg.notifications.jellyfin.url.trim().trim_end_matches('/'),
+            state.jellyfin.display_target(),
             cfg.notifications.jellyfin.update_mode.as_str()
         )
     } else {
         t!(admin_status_jellyfin_disabled).resolve(cx).into_owned()
     };
+    let server_listen = cfg.server.listen_display();
 
     let checks: [(String, HealthStatus); 6] = [
         (t!(admin_status_tmdb).resolve(cx).into_owned(), tmdb_health),
-        (t!(admin_status_prowlarr).resolve(cx).into_owned(), prowlarr_health),
+        (
+            t!(admin_status_prowlarr).resolve(cx).into_owned(),
+            prowlarr_health,
+        ),
         (t!(admin_status_qbit).resolve(cx).into_owned(), qbit_health),
         (t!(admin_status_oidc).resolve(cx).into_owned(), oidc_health),
         (t!(admin_status_ntfy).resolve(cx).into_owned(), ntfy_health),
-        (t!(admin_status_jellyfin).resolve(cx).into_owned(), jellyfin_health),
+        (
+            t!(admin_status_jellyfin).resolve(cx).into_owned(),
+            jellyfin_health,
+        ),
     ];
 
     Ok(view! {
@@ -98,7 +120,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             <div class="space-y-6">
                 <div class="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                        <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">(t!(nav_system))</h1>
+                        <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">
+                            (t!(nav_system))
+                        </h1>
                         <p class="mt-1 text-sm text-zinc-400">
                             (t!(admin_status_subtitle))
                         </p>
@@ -139,105 +163,207 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
                 <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     for (name, health) in checks {
-                        <div class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4">
+                        <div
+                            class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4"
+                        >
                             <div class="flex items-center justify-between gap-2">
                                 <h2 class="text-sm font-medium text-zinc-100">(name)</h2>
-                                <span class=(class!(
-                                    "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1",
-                                    "bg-emerald-500/12 text-emerald-300 ring-emerald-500/25" if health.ok
-                                    else "bg-rose-500/12 text-rose-300 ring-rose-500/25"
-                                ))>
-                                    <span class=(class!(
-                                        "h-1.5 w-1.5 rounded-full",
-                                        "bg-emerald-400" if health.ok else "bg-rose-400"
-                                    ))></span>
-                                    if health.ok { (t!(admin_status_healthy)) } else { (t!(admin_status_offline)) }
+                                <span
+                                    class=(class!(
+                                        "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1",
+                                        "bg-emerald-500/12 text-emerald-300 ring-emerald-500/25" if health.ok else "bg-rose-500/12 text-rose-300 ring-rose-500/25",
+                                    ))
+                                >
+                                    <span
+                                        class=(class!(
+                                            "h-1.5 w-1.5 rounded-full",
+                                            "bg-emerald-400" if health.ok else "bg-rose-400",
+                                        ))
+                                    ></span>
+                                    if health.ok {
+                                        (t!(admin_status_healthy))
+                                    } else {
+                                        (t!(admin_status_offline))
+                                    }
                                 </span>
                             </div>
-                            <p class="mt-2 font-mono text-xs text-zinc-400">(&health.message)</p>
+                            <p class="mt-2 font-mono text-xs text-zinc-400">
+                                (&health.message)
+                            </p>
                         </div>
                     }
                 </section>
 
                 <section class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <div class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4">
+                    <div
+                        class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4"
+                    >
                         <div class="text-xs text-zinc-500">(t!(nav_users))</div>
-                        <div class="mt-1 font-mono text-2xl font-semibold tabular-nums text-zinc-50">(stats.users)</div>
-                    </div>
-                    <div class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4">
-                        <div class="text-xs text-zinc-500">(t!(admin_status_movies_ratio))</div>
-                        <div class="mt-1 font-mono text-2xl font-semibold tabular-nums text-zinc-50">
-                            (stats.movies_available) " / " (stats.movies)
+                        <div
+                            class="mt-1 font-mono text-2xl font-semibold tabular-nums text-zinc-50"
+                        >
+                            (stats.users)
                         </div>
                     </div>
-                    <div class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4">
-                        <div class="text-xs text-zinc-500">(t!(admin_status_series_episodes))</div>
-                        <div class="mt-1 font-mono text-2xl font-semibold tabular-nums text-zinc-50">
-                            (stats.tv_shows) " / " (stats.episodes_available)
+                    <div
+                        class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4"
+                    >
+                        <div class="text-xs text-zinc-500">
+                            (t!(admin_status_movies_ratio))
+                        </div>
+                        <div
+                            class="mt-1 font-mono text-2xl font-semibold tabular-nums text-zinc-50"
+                        >
+                            (stats.movies_available)
+                            " / "
+                            (stats.movies)
                         </div>
                     </div>
-                    <div class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4">
-                        <div class="text-xs text-zinc-500">(t!(admin_status_pending_active))</div>
-                        <div class="mt-1 font-mono text-2xl font-semibold tabular-nums text-zinc-50">
-                            (stats.pending_requests) " / " (stats.active_downloads)
+                    <div
+                        class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4"
+                    >
+                        <div class="text-xs text-zinc-500">
+                            (t!(admin_status_series_episodes))
+                        </div>
+                        <div
+                            class="mt-1 font-mono text-2xl font-semibold tabular-nums text-zinc-50"
+                        >
+                            (stats.tv_shows)
+                            " / "
+                            (stats.episodes_available)
+                        </div>
+                    </div>
+                    <div
+                        class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4"
+                    >
+                        <div class="text-xs text-zinc-500">
+                            (t!(admin_status_pending_active))
+                        </div>
+                        <div
+                            class="mt-1 font-mono text-2xl font-semibold tabular-nums text-zinc-50"
+                        >
+                            (stats.pending_requests)
+                            " / "
+                            (stats.active_downloads)
                         </div>
                     </div>
                 </section>
 
-                <section class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5 sm:p-6">
-                    <h2 class="text-sm font-semibold text-zinc-100">(t!(admin_status_config_heading))</h2>
-                    <dl class="mt-4 grid grid-cols-1 gap-x-8 gap-y-4 text-sm sm:grid-cols-2">
+                <section
+                    class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5 sm:p-6"
+                >
+                    <h2 class="text-sm font-semibold text-zinc-100">
+                        (t!(admin_status_config_heading))
+                    </h2>
+                    <dl
+                        class="mt-4 grid grid-cols-1 gap-x-8 gap-y-4 text-sm sm:grid-cols-2"
+                    >
                         <div>
-                            <dt class="text-xs text-zinc-500">(t!(admin_status_server_addr))</dt>
-                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(format!("{}:{}", cfg.server.host, cfg.server.port))</dd>
+                            <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_server_addr))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">
+                                (&server_listen)
+                            </dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">(t!(admin_status_auth_mode))</dt>
-                            <dd class="mt-0.5 font-mono text-xs text-zinc-100">(&auth_mode)</dd>
+                            <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_auth_mode))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-100">
+                                (&auth_mode)
+                            </dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">(t!(admin_status_oidc_redirect))</dt>
-                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(&redirect_uri)</dd>
+                            <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_oidc_redirect))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">
+                                (&redirect_uri)
+                            </dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">(t!(admin_status_sqlite))</dt>
-                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(cfg.database.path.display().to_string())</dd>
+                            <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_sqlite))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">
+                                (cfg.database.path.display().to_string())
+                            </dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">(t!(admin_status_movies_dir))</dt>
-                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(cfg.media.movie_directory.display().to_string())</dd>
+                            <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_movies_dir))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">
+                                (cfg.media.movie_directory.display().to_string())
+                            </dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">(t!(admin_status_tv_dir))</dt>
-                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(cfg.media.tv_directory.display().to_string())</dd>
+                            <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_tv_dir))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">
+                                (cfg.media.tv_directory.display().to_string())
+                            </dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">(t!(admin_status_import_mode))</dt>
-                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(cfg.media.import_mode.as_str())</dd>
+                            <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_import_mode))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">
+                                (cfg.media.import_mode.as_str())
+                            </dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">(t!(admin_status_audio_languages))</dt>
-                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(&default_lang_summary)</dd>
+                            <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_audio_languages))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">
+                                (&default_lang_summary)
+                            </dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">(t!(admin_status_prowlarr_url))</dt>
-                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(&cfg.indexers.prowlarr.url)</dd>
+                            <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_prowlarr_url))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">
+                                (state.prowlarr.display_target())
+                            </dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">(t!(admin_status_qbit_url))</dt>
-                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(&cfg.downloads.qbittorrent.url)</dd>
+                            <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_qbit_url))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">
+                                (state.qbittorrent.display_target())
+                            </dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">(t!(admin_status_ntfy_config))</dt>
-                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(&ntfy_summary)</dd>
+                            <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_ntfy_config))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">
+                                (&ntfy_summary)
+                            </dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">(t!(admin_status_jellyfin_config))</dt>
-                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(&jellyfin_summary)</dd>
+                            <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_jellyfin_config))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">
+                                (&jellyfin_summary)
+                            </dd>
                         </div>
                         <div>
-                            <dt class="text-xs text-zinc-500">(t!(admin_status_scoring_rules))</dt>
-                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">(t!(admin_status_rules_count, count: cfg.indexers.scoring_rules.len()))</dd>
+                            <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_scoring_rules))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">
+                                (t!(
+                                    admin_status_rules_count,
+                                    count: cfg.indexers.scoring_rules.len(),
+                                ))
+                            </dd>
                         </div>
                     </dl>
                 </section>
@@ -255,7 +381,10 @@ pub async fn test_ntfy(cx: &Cx) -> Result<SeeOther> {
     match notifications::send_test(state, &admin.username).await {
         Ok(()) => {
             let msg = t!(admin_status_ntfy_test_sent).resolve(cx).into_owned();
-            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+            Ok(see_other(format!(
+                "{base}?msg={}",
+                urlencoding::encode(&msg)
+            )))
         }
         Err(err) => Ok(see_other(format!(
             "{base}?err={}",
@@ -273,7 +402,10 @@ pub async fn refresh_jellyfin(cx: &Cx) -> Result<SeeOther> {
     match notifications::trigger_jellyfin_refresh(state).await {
         Ok(()) => {
             let msg = t!(admin_status_jellyfin_refreshed).resolve(cx).into_owned();
-            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+            Ok(see_other(format!(
+                "{base}?msg={}",
+                urlencoding::encode(&msg)
+            )))
         }
         Err(err) => Ok(see_other(format!(
             "{base}?err={}",

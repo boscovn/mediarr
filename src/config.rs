@@ -1,5 +1,7 @@
+use std::fmt;
 use std::path::{Path, PathBuf};
 
+use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -51,6 +53,10 @@ pub struct ServerConfig {
     pub host: String,
     #[serde(default = "default_port")]
     pub port: u16,
+    #[serde(default)]
+    pub unix_socket: Option<PathBuf>,
+    #[serde(default, deserialize_with = "deserialize_optional_octal_mode")]
+    pub unix_socket_mode: Option<u32>,
     #[serde(default = "default_base_url")]
     pub base_url: String,
 }
@@ -60,7 +66,28 @@ impl Default for ServerConfig {
         Self {
             host: default_host(),
             port: default_port(),
+            unix_socket: None,
+            unix_socket_mode: None,
             base_url: default_base_url(),
+        }
+    }
+}
+
+impl ServerConfig {
+    pub fn unix_socket_path(&self) -> Option<&Path> {
+        self.unix_socket
+            .as_deref()
+            .filter(|p| !p.as_os_str().to_string_lossy().trim().is_empty())
+    }
+
+    pub fn listen_display(&self) -> String {
+        if let Some(path) = self.unix_socket_path() {
+            match self.unix_socket_mode {
+                Some(mode) => format!("unix:{} (mode {:04o})", path.display(), mode),
+                None => format!("unix:{}", path.display()),
+            }
+        } else {
+            format!("{}:{}", self.host, self.port)
         }
     }
 }
@@ -187,6 +214,8 @@ pub struct OidcConfig {
     #[serde(default)]
     pub issuer_url: String,
     #[serde(default)]
+    pub unix_socket: Option<PathBuf>,
+    #[serde(default)]
     pub client_id: String,
     #[serde(default)]
     pub client_secret: String,
@@ -210,6 +239,7 @@ impl Default for OidcConfig {
             enabled: false,
             display_name: default_oidc_display_name(),
             issuer_url: String::new(),
+            unix_socket: None,
             client_id: String::new(),
             client_secret: String::new(),
             scopes: default_oidc_scopes(),
@@ -264,6 +294,8 @@ pub struct ProwlarrConfig {
     #[serde(default = "default_prowlarr_url")]
     pub url: String,
     #[serde(default)]
+    pub unix_socket: Option<PathBuf>,
+    #[serde(default)]
     pub api_key: String,
     #[serde(default = "default_timeout_seconds")]
     pub timeout_seconds: u64,
@@ -279,6 +311,7 @@ impl Default for ProwlarrConfig {
     fn default() -> Self {
         Self {
             url: default_prowlarr_url(),
+            unix_socket: None,
             api_key: String::new(),
             timeout_seconds: default_timeout_seconds(),
             min_seeders: default_min_seeders(),
@@ -307,6 +340,8 @@ pub struct DownloadsConfig {
 pub struct QbittorrentConfig {
     #[serde(default = "default_qbittorrent_url")]
     pub url: String,
+    #[serde(default)]
+    pub unix_socket: Option<PathBuf>,
     #[serde(default = "default_qbittorrent_user")]
     pub username: String,
     #[serde(default)]
@@ -325,6 +360,7 @@ impl Default for QbittorrentConfig {
     fn default() -> Self {
         Self {
             url: default_qbittorrent_url(),
+            unix_socket: None,
             username: default_qbittorrent_user(),
             password: String::new(),
             category_movies: default_category_movies(),
@@ -366,6 +402,8 @@ pub struct JellyfinConfig {
     #[serde(default = "default_jellyfin_url")]
     pub url: String,
     #[serde(default)]
+    pub unix_socket: Option<PathBuf>,
+    #[serde(default)]
     pub api_key: String,
     #[serde(default = "default_jellyfin_update_mode")]
     pub update_mode: JellyfinUpdateMode,
@@ -382,6 +420,7 @@ impl Default for JellyfinConfig {
         Self {
             enabled: false,
             url: default_jellyfin_url(),
+            unix_socket: None,
             api_key: String::new(),
             update_mode: default_jellyfin_update_mode(),
             remote_movie_directory: None,
@@ -397,6 +436,8 @@ pub struct NtfyConfig {
     pub enabled: bool,
     #[serde(default = "default_ntfy_url")]
     pub url: String,
+    #[serde(default)]
+    pub unix_socket: Option<PathBuf>,
     #[serde(default)]
     pub topic: String,
     #[serde(default)]
@@ -420,6 +461,7 @@ impl Default for NtfyConfig {
         Self {
             enabled: false,
             url: default_ntfy_url(),
+            unix_socket: None,
             topic: String::new(),
             token: String::new(),
             username: String::new(),
@@ -498,24 +540,47 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.server.host.trim().is_empty() {
+        validate_unix_socket_field("server.unix_socket", self.server.unix_socket.as_deref())?;
+        if let Some(mode) = self.server.unix_socket_mode
+            && mode > 0o7777
+        {
             return Err(ConfigError::Validation(
-                "server.host cannot be empty".into(),
+                "server.unix_socket_mode must be a valid octal permission mode (0000..=7777)"
+                    .into(),
             ));
         }
-        if self.server.port == 0 {
-            return Err(ConfigError::Validation("server.port must be > 0".into()));
+        if self.server.unix_socket.is_none() {
+            if self.server.host.trim().is_empty() {
+                return Err(ConfigError::Validation(
+                    "server.host cannot be empty".into(),
+                ));
+            }
+            if self.server.port == 0 {
+                return Err(ConfigError::Validation("server.port must be > 0".into()));
+            }
         }
         if self.auth.session_lifetime_hours == 0 {
             return Err(ConfigError::Validation(
                 "auth.session_lifetime_hours must be > 0".into(),
             ));
         }
+        validate_integration_endpoint(
+            "downloads.qbittorrent",
+            &self.downloads.qbittorrent.url,
+            self.downloads.qbittorrent.unix_socket.as_deref(),
+            true,
+        )?;
         if self.downloads.qbittorrent.poll_interval_seconds == 0 {
             return Err(ConfigError::Validation(
                 "downloads.qbittorrent.poll_interval_seconds must be > 0".into(),
             ));
         }
+        validate_integration_endpoint(
+            "indexers.prowlarr",
+            &self.indexers.prowlarr.url,
+            self.indexers.prowlarr.unix_socket.as_deref(),
+            true,
+        )?;
         if self.indexers.prowlarr.timeout_seconds == 0 {
             return Err(ConfigError::Validation(
                 "indexers.prowlarr.timeout_seconds must be > 0".into(),
@@ -540,6 +605,12 @@ impl Config {
                 "at least one of auth.local_enabled or auth.oidc.enabled must be true".into(),
             ));
         }
+        validate_integration_endpoint(
+            "auth.oidc",
+            &self.auth.oidc.issuer_url,
+            self.auth.oidc.unix_socket.as_deref(),
+            false,
+        )?;
         if self.auth.oidc.enabled {
             if self.auth.oidc.issuer_url.trim().is_empty() {
                 return Err(ConfigError::Validation(
@@ -552,6 +623,12 @@ impl Config {
                 ));
             }
         }
+        validate_integration_endpoint(
+            "notifications.ntfy",
+            &self.notifications.ntfy.url,
+            self.notifications.ntfy.unix_socket.as_deref(),
+            true,
+        )?;
         if self.notifications.ntfy.timeout_seconds == 0 {
             return Err(ConfigError::Validation(
                 "notifications.ntfy.timeout_seconds must be > 0".into(),
@@ -564,9 +641,9 @@ impl Config {
         }
         if self.notifications.ntfy.enabled {
             let ntfy = &self.notifications.ntfy;
-            if ntfy.url.trim().is_empty() {
+            if ntfy.url.trim().is_empty() && ntfy.unix_socket.is_none() {
                 return Err(ConfigError::Validation(
-                    "notifications.ntfy.url is required when notifications.ntfy.enabled = true"
+                    "notifications.ntfy.url or notifications.ntfy.unix_socket is required when notifications.ntfy.enabled = true"
                         .into(),
                 ));
             }
@@ -598,15 +675,23 @@ impl Config {
                 ));
             }
         }
+        validate_integration_endpoint(
+            "notifications.jellyfin",
+            &self.notifications.jellyfin.url,
+            self.notifications.jellyfin.unix_socket.as_deref(),
+            true,
+        )?;
         if self.notifications.jellyfin.timeout_seconds == 0 {
             return Err(ConfigError::Validation(
                 "notifications.jellyfin.timeout_seconds must be > 0".into(),
             ));
         }
         if self.notifications.jellyfin.enabled {
-            if self.notifications.jellyfin.url.trim().is_empty() {
+            if self.notifications.jellyfin.url.trim().is_empty()
+                && self.notifications.jellyfin.unix_socket.is_none()
+            {
                 return Err(ConfigError::Validation(
-                    "notifications.jellyfin.url is required when notifications.jellyfin.enabled = true"
+                    "notifications.jellyfin.url or notifications.jellyfin.unix_socket is required when notifications.jellyfin.enabled = true"
                         .into(),
                 ));
             }
@@ -686,8 +771,146 @@ fn default_tmdb_image_base_url() -> String {
 fn default_language() -> String {
     "en-US".to_string()
 }
+pub const DEFAULT_PROWLARR_URL: &str = "http://localhost:9696";
+pub const DEFAULT_QBITTORRENT_URL: &str = "http://localhost:8080";
+pub const DEFAULT_NTFY_URL: &str = "https://ntfy.sh";
+pub const DEFAULT_JELLYFIN_URL: &str = "http://127.0.0.1:8096";
+
+fn validate_unix_socket_field(field_name: &str, socket: Option<&Path>) -> Result<(), ConfigError> {
+    let Some(path) = socket else {
+        return Ok(());
+    };
+    if path.as_os_str().to_string_lossy().trim().is_empty() {
+        return Err(ConfigError::Validation(format!(
+            "{field_name} cannot be empty"
+        )));
+    }
+    #[cfg(not(unix))]
+    {
+        return Err(ConfigError::Validation(format!(
+            "{field_name} is only supported on Unix platforms"
+        )));
+    }
+    #[cfg(unix)]
+    Ok(())
+}
+
+fn strip_unix_url_prefix(url: &str) -> Option<&str> {
+    let trimmed = url.trim();
+    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("unix://") {
+        Some(&trimmed[7..])
+    } else {
+        None
+    }
+}
+
+fn validate_integration_endpoint(
+    section: &str,
+    url: &str,
+    unix_socket: Option<&Path>,
+    allow_unix_url: bool,
+) -> Result<(), ConfigError> {
+    validate_unix_socket_field(&format!("{section}.unix_socket"), unix_socket)?;
+
+    if let Some(raw_path) = strip_unix_url_prefix(url) {
+        if !allow_unix_url {
+            return Err(ConfigError::Validation(format!(
+                "{section}.issuer_url must be an HTTP(S) URL; use {section}.unix_socket for Unix domain socket transport"
+            )));
+        }
+        if unix_socket.is_some() {
+            return Err(ConfigError::Validation(format!(
+                "{section}: configure either unix_socket or a unix:// URL, not both"
+            )));
+        }
+        if raw_path.trim().is_empty() {
+            return Err(ConfigError::Validation(format!(
+                "{section}.url unix:// socket path cannot be empty"
+            )));
+        }
+        #[cfg(not(unix))]
+        {
+            return Err(ConfigError::Validation(format!(
+                "{section}.url unix:// sockets are only supported on Unix platforms"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+fn deserialize_optional_octal_mode<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct ModeVisitor;
+
+    impl<'de> Visitor<'de> for ModeVisitor {
+        type Value = Option<u32>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an octal permission string like \"0660\" or an integer mode like 0o660")
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            u32::try_from(v)
+                .map(Some)
+                .map_err(|_| E::custom(format!("unix_socket_mode out of range: {v}")))
+        }
+
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            if v < 0 {
+                return Err(E::custom("unix_socket_mode cannot be negative"));
+            }
+            u32::try_from(v)
+                .map(Some)
+                .map_err(|_| E::custom(format!("unix_socket_mode out of range: {v}")))
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let digits = trimmed
+                .strip_prefix("0o")
+                .or_else(|| trimmed.strip_prefix("0O"))
+                .unwrap_or(trimmed);
+            u32::from_str_radix(digits, 8)
+                .map(Some)
+                .map_err(|_| E::custom(format!("invalid octal unix_socket_mode '{v}'")))
+        }
+    }
+
+    deserializer.deserialize_option(ModeVisitor)
+}
+
 fn default_prowlarr_url() -> String {
-    "http://localhost:9696".to_string()
+    DEFAULT_PROWLARR_URL.to_string()
 }
 fn default_timeout_seconds() -> u64 {
     30
@@ -699,7 +922,7 @@ fn default_preferred_resolutions() -> Vec<String> {
     vec!["1080p".into(), "2160p".into(), "720p".into()]
 }
 fn default_qbittorrent_url() -> String {
-    "http://localhost:8080".to_string()
+    DEFAULT_QBITTORRENT_URL.to_string()
 }
 fn default_qbittorrent_user() -> String {
     "admin".to_string()
@@ -714,7 +937,7 @@ fn default_poll_interval_seconds() -> u64 {
     15
 }
 fn default_ntfy_url() -> String {
-    "https://ntfy.sh".to_string()
+    DEFAULT_NTFY_URL.to_string()
 }
 fn default_ntfy_priority() -> u8 {
     3
@@ -723,7 +946,7 @@ fn default_ntfy_timeout_seconds() -> u64 {
     15
 }
 fn default_jellyfin_url() -> String {
-    "http://127.0.0.1:8096".to_string()
+    DEFAULT_JELLYFIN_URL.to_string()
 }
 fn default_jellyfin_update_mode() -> JellyfinUpdateMode {
     JellyfinUpdateMode::Targeted

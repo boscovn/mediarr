@@ -7,12 +7,14 @@ use reqwest::cookie::Jar;
 use serde::Deserialize;
 use tokio::sync::Mutex;
 
-use crate::config::QbittorrentConfig;
+use crate::config::{DEFAULT_QBITTORRENT_URL, QbittorrentConfig};
 use crate::integrations::HealthStatus;
+use crate::integrations::transport::ResolvedEndpoint;
 
 #[derive(Debug, Clone)]
 pub struct QbittorrentClient {
     http: reqwest::Client,
+    endpoint: ResolvedEndpoint,
     config: QbittorrentConfig,
     auth_lock: Arc<Mutex<()>>,
 }
@@ -75,33 +77,46 @@ pub struct TorrentFile {
 
 impl QbittorrentClient {
     pub fn new(config: QbittorrentConfig) -> anyhow::Result<Self> {
+        let endpoint = ResolvedEndpoint::resolve(
+            &config.url,
+            config.unix_socket.as_deref(),
+            &[DEFAULT_QBITTORRENT_URL, "http://127.0.0.1:8080"],
+        )
+        .context("invalid qBittorrent endpoint configuration")?;
         let jar = Arc::new(Jar::default());
-        let http = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .cookie_provider(jar)
             .timeout(Duration::from_secs(20))
-            .user_agent("mediarr/0.1")
+            .user_agent("mediarr/0.1");
+        let http = endpoint
+            .apply_to_builder(builder)?
             .build()
             .context("failed to build qBittorrent HTTP client")?;
         Ok(Self {
             http,
+            endpoint,
             config,
             auth_lock: Arc::new(Mutex::new(())),
         })
     }
 
     pub fn is_configured(&self) -> bool {
-        !self.config.url.trim().is_empty()
+        self.endpoint.is_configured()
+    }
+
+    pub fn display_target(&self) -> &str {
+        &self.endpoint.display_target
     }
 
     fn base_url(&self) -> &str {
-        self.config.url.trim_end_matches('/')
+        self.endpoint.base_url.as_str()
     }
 
     pub async fn login(&self) -> anyhow::Result<()> {
         let _guard = self.auth_lock.lock().await;
         let base = self.base_url();
-        let url = format!("{base}/api/v2/auth/login");
-        let resp = self
+        let url = self.endpoint.url_for_path("/api/v2/auth/login");
+        let req = self
             .http
             .post(&url)
             .header("Referer", base)
@@ -109,10 +124,18 @@ impl QbittorrentClient {
             .form(&[
                 ("username", self.config.username.as_str()),
                 ("password", self.config.password.as_str()),
-            ])
+            ]);
+        let resp = self
+            .endpoint
+            .apply_default_headers(req)
             .send()
             .await
-            .with_context(|| format!("failed to connect to qBittorrent at {url}"))?;
+            .with_context(|| {
+                format!(
+                    "failed to connect to qBittorrent at {}",
+                    self.endpoint.display_target
+                )
+            })?;
 
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
@@ -157,12 +180,13 @@ impl QbittorrentClient {
                     .text("urls", download_url.to_string())
                     .text("category", category.to_string())
                     .text("tags", tag.to_string());
-                self.http
+                let req = self
+                    .http
                     .post(&url)
                     .header("Referer", base)
                     .header("Origin", base)
-                    .multipart(form)
-                    .send()
+                    .multipart(form);
+                self.endpoint.apply_default_headers(req).send()
             })
             .await
             .context("failed to send torrent to qBittorrent")?;
@@ -194,12 +218,13 @@ impl QbittorrentClient {
                     .part("torrents", part)
                     .text("category", category.to_string())
                     .text("tags", tag.to_string());
-                self.http
+                let req = self
+                    .http
                     .post(&url)
                     .header("Referer", base)
                     .header("Origin", base)
-                    .multipart(form)
-                    .send()
+                    .multipart(form);
+                self.endpoint.apply_default_headers(req).send()
             })
             .await
             .context("failed to upload .torrent file to qBittorrent")?;
@@ -227,7 +252,11 @@ impl QbittorrentClient {
         }
 
         let resp = self
-            .ensure_logged_in_and_send(|| self.http.get(&url).query(&params).send())
+            .ensure_logged_in_and_send(|| {
+                self.endpoint
+                    .apply_default_headers(self.http.get(&url).query(&params))
+                    .send()
+            })
             .await
             .context("failed to list qBittorrent torrents")?
             .error_for_status()?;
@@ -242,7 +271,11 @@ impl QbittorrentClient {
     pub async fn torrent_files(&self, hash: &str) -> anyhow::Result<Vec<TorrentFile>> {
         let url = format!("{}/api/v2/torrents/files", self.base_url());
         let resp = self
-            .ensure_logged_in_and_send(|| self.http.get(&url).query(&[("hash", hash)]).send())
+            .ensure_logged_in_and_send(|| {
+                self.endpoint
+                    .apply_default_headers(self.http.get(&url).query(&[("hash", hash)]))
+                    .send()
+            })
             .await
             .context("failed to fetch qBittorrent torrent files")?
             .error_for_status()?;
@@ -256,12 +289,13 @@ impl QbittorrentClient {
         let url = format!("{base}/api/v2/torrents/delete");
         let del = if delete_files { "true" } else { "false" };
         self.ensure_logged_in_and_send(|| {
-            self.http
+            let req = self
+                .http
                 .post(&url)
                 .header("Referer", base)
                 .header("Origin", base)
-                .form(&[("hashes", hash), ("deleteFiles", del)])
-                .send()
+                .form(&[("hashes", hash), ("deleteFiles", del)]);
+            self.endpoint.apply_default_headers(req).send()
         })
         .await
         .context("failed to delete torrent from qBittorrent")?
@@ -275,7 +309,11 @@ impl QbittorrentClient {
         }
         let url = format!("{}/api/v2/app/version", self.base_url());
         match self
-            .ensure_logged_in_and_send(|| self.http.get(&url).send())
+            .ensure_logged_in_and_send(|| {
+                self.endpoint
+                    .apply_default_headers(self.http.get(&url))
+                    .send()
+            })
             .await
         {
             Ok(resp) if resp.status().is_success() => {

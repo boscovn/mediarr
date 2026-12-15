@@ -5,13 +5,16 @@ use reqwest::header::{ACCEPT, CONTENT_TYPE, LOCATION};
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::config::ProwlarrConfig;
+use crate::config::{DEFAULT_PROWLARR_URL, ProwlarrConfig};
 use crate::integrations::HealthStatus;
+use crate::integrations::transport::ResolvedEndpoint;
 
 #[derive(Debug, Clone)]
 pub struct ProwlarrClient {
     http: Client,
-    no_redirect_http: Client,
+    tcp_no_redirect_http: Client,
+    uds_no_redirect_http: Option<Client>,
+    endpoint: ResolvedEndpoint,
     config: ProwlarrConfig,
 }
 
@@ -163,26 +166,58 @@ struct ProwlarrStatus {
 
 impl ProwlarrClient {
     pub fn new(config: ProwlarrConfig) -> anyhow::Result<Self> {
-        let http = Client::builder()
+        let endpoint = ResolvedEndpoint::resolve(
+            &config.url,
+            config.unix_socket.as_deref(),
+            &[DEFAULT_PROWLARR_URL, "http://127.0.0.1:9696"],
+        )
+        .context("invalid Prowlarr endpoint configuration")?;
+
+        let http_builder = Client::builder()
             .timeout(Duration::from_secs(config.timeout_seconds))
-            .user_agent("mediarr/0.1")
+            .user_agent("mediarr/0.1");
+        let http = endpoint
+            .apply_to_builder(http_builder)?
             .build()
             .context("failed to build Prowlarr HTTP client")?;
-        let no_redirect_http = Client::builder()
+
+        let tcp_no_redirect_http = Client::builder()
             .timeout(Duration::from_secs(config.timeout_seconds))
             .redirect(reqwest::redirect::Policy::none())
             .user_agent("mediarr/0.1")
             .build()
             .context("failed to build Prowlarr download HTTP client")?;
+
+        let uds_no_redirect_http = if endpoint.is_unix_socket() {
+            let uds_builder = Client::builder()
+                .timeout(Duration::from_secs(config.timeout_seconds))
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent("mediarr/0.1");
+            Some(
+                endpoint
+                    .apply_to_builder(uds_builder)?
+                    .build()
+                    .context("failed to build Prowlarr UDS download HTTP client")?,
+            )
+        } else {
+            None
+        };
+
         Ok(Self {
             http,
-            no_redirect_http,
+            tcp_no_redirect_http,
+            uds_no_redirect_http,
+            endpoint,
             config,
         })
     }
 
     pub fn is_configured(&self) -> bool {
-        !self.config.url.trim().is_empty() && !self.config.api_key.trim().is_empty()
+        self.endpoint.is_configured() && !self.config.api_key.trim().is_empty()
+    }
+
+    pub fn display_target(&self) -> &str {
+        &self.endpoint.display_target
     }
 
     /// Resolves a release download link into either a `magnet:` URI or raw `.torrent` file bytes.
@@ -204,9 +239,12 @@ impl ProwlarrClient {
             return Ok(TorrentPayload::Magnet(trimmed.to_string()));
         }
 
-        let configured_host = Url::parse(self.config.url.trim())
+        let configured_origin = Url::parse(self.endpoint.base_url.as_str())
             .ok()
-            .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+            .and_then(|u| {
+                let host = u.host_str()?.to_ascii_lowercase();
+                Some((host, u.port_or_known_default()))
+            });
 
         let mut current = Url::parse(trimmed).with_context(|| {
             format!(
@@ -217,14 +255,37 @@ impl ProwlarrClient {
 
         const MAX_REDIRECTS: usize = 6;
         for _ in 0..=MAX_REDIRECTS {
-            let mut req = self.no_redirect_http.get(current.clone());
-            if !self.config.api_key.trim().is_empty()
-                && configured_host.as_deref().is_some_and(|h| {
-                    current
-                        .host_str()
-                        .is_some_and(|ch| ch.eq_ignore_ascii_case(h))
-                })
-            {
+            let is_prowlarr_host =
+                configured_origin
+                    .as_ref()
+                    .is_some_and(|(cfg_host, cfg_port)| {
+                        let host_matches = current
+                            .host_str()
+                            .is_some_and(|ch| ch.eq_ignore_ascii_case(cfg_host));
+                        if !host_matches {
+                            return false;
+                        }
+                        let cur_port = current.port_or_known_default();
+                        cur_port == *cfg_port
+                            || (self.endpoint.forwarded_https
+                                && *cfg_port == Some(80)
+                                && cur_port == Some(443))
+                    });
+
+            let mut req =
+                if is_prowlarr_host && let Some(ref uds_client) = self.uds_no_redirect_http {
+                    let (req_url, fwd_https, fwd_host) =
+                        self.endpoint.rewrite_url_for_transport(current.as_str());
+                    self.endpoint.apply_headers(
+                        uds_client.get(&req_url),
+                        fwd_https,
+                        fwd_host.as_deref(),
+                    )
+                } else {
+                    self.tcp_no_redirect_http.get(current.clone())
+                };
+
+            if is_prowlarr_host && !self.config.api_key.trim().is_empty() {
                 req = req.header("X-Api-Key", self.config.api_key.trim());
             }
 
@@ -385,8 +446,7 @@ impl ProwlarrClient {
             bail!("Prowlarr is not configured in config.toml ([indexers.prowlarr])");
         }
 
-        let base = self.config.url.trim_end_matches('/');
-        let url = format!("{base}/api/v1/search");
+        let url = self.endpoint.url_for_path("/api/v1/search");
 
         let mut params: Vec<(&str, String)> = vec![
             ("query", query.to_string()),
@@ -399,15 +459,23 @@ impl ProwlarrClient {
             params.push(("indexerIds", idx.to_string()));
         }
 
-        let resp = self
+        let req = self
             .http
             .get(&url)
             .header("X-Api-Key", self.config.api_key.trim())
             .header(ACCEPT, "application/json")
-            .query(&params)
+            .query(&params);
+        let resp = self
+            .endpoint
+            .apply_default_headers(req)
             .send()
             .await
-            .with_context(|| format!("failed to query Prowlarr at {url}"))?;
+            .with_context(|| {
+                format!(
+                    "failed to query Prowlarr at {}",
+                    self.endpoint.display_target
+                )
+            })?;
 
         let status = resp.status();
         let content_type = resp
@@ -454,16 +522,13 @@ impl ProwlarrClient {
         if !self.is_configured() {
             return HealthStatus::unhealthy("URL or API key not configured in config.toml");
         }
-        let base = self.config.url.trim_end_matches('/');
-        let url = format!("{base}/api/v1/system/status");
-        match self
+        let url = self.endpoint.url_for_path("/api/v1/system/status");
+        let req = self
             .http
             .get(&url)
             .header("X-Api-Key", self.config.api_key.trim())
-            .header(ACCEPT, "application/json")
-            .send()
-            .await
-        {
+            .header(ACCEPT, "application/json");
+        match self.endpoint.apply_default_headers(req).send().await {
             Ok(resp) => {
                 let status = resp.status();
                 let content_type = resp

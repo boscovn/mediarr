@@ -18,7 +18,9 @@ use topcoat::context::{Cx, context};
 use topcoat::cookie::CookieLayer;
 use topcoat::l10n::locale as request_locale;
 use topcoat::metadata::Metadata;
-use topcoat::router::{Router, RouterBuilderDiscoverExt, Slot, href, layout, module_router, page};
+use topcoat::router::{
+    Router, RouterBuilderDiscoverExt, Slot, TrustedProxies, href, layout, module_router, page,
+};
 use topcoat::runtime::{RuntimeLayer, Signal, shard};
 use topcoat::session::{SessionLifetime, SessionTokenStore};
 use topcoat::tailwind;
@@ -37,6 +39,7 @@ struct AssetsEnabled(bool);
 pub fn build_router(state: AppState, assets: Option<AssetBundle>) -> Router {
     let secure_cookies = state.config.auth.secure_cookies;
     let session_lifetime = state.config.session_lifetime();
+    let behind_unix_socket = state.config.server.unix_socket_path().is_some();
     let has_assets = assets.is_some();
 
     let mut builder = module_router!()
@@ -52,6 +55,11 @@ pub fn build_router(state: AppState, assets: Option<AssetBundle>) -> Router {
         .layer(LocaleLayer)
         .layer(CookieLayer::new())
         .layer(RuntimeLayer::new());
+
+    if behind_unix_socket {
+        // Unix domain socket listeners have no peer IP address; trust the immediate reverse proxy.
+        builder = builder.trusted_proxies(TrustedProxies::new().nearest(1));
+    }
 
     if let Some(bundle) = assets {
         builder = builder.assets(bundle);
@@ -125,7 +133,7 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
     let hero_href = hero.as_ref().map(|h| {
         href!(
             crate::app::movie::tmdb_id::page,
-            crate::app::movie::tmdb_id::tmdb_id: h.tmdb_id
+            crate::app::movie::tmdb_id::tmdb_id: h.tmdb_id,
         )
         .resolve(cx)
     });
@@ -139,7 +147,9 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
             active: "discover",
             <div class="space-y-9">
                 if let Some(ref feat) = hero {
-                    <section class="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900">
+                    <section
+                        class="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900"
+                    >
                         if let Some(ref bg) = hero_backdrop {
                             <img
                                 src=(bg)
@@ -147,13 +157,23 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                                 class="absolute inset-0 h-full w-full object-cover object-center opacity-55"
                             >
                         }
-                        <div class="absolute inset-0 bg-gradient-to-r from-zinc-950 via-zinc-950/80 to-zinc-950/20"></div>
-                        <div class="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/25 to-transparent"></div>
+                        <div
+                            class="absolute inset-0 bg-gradient-to-r from-zinc-950 via-zinc-950/80 to-zinc-950/20"
+                        ></div>
+                        <div
+                            class="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/25 to-transparent"
+                        ></div>
 
-                        <div class="relative flex min-h-[240px] flex-col justify-end p-6 sm:min-h-[270px] sm:p-8">
+                        <div
+                            class="relative flex min-h-[240px] flex-col justify-end p-6 sm:min-h-[270px] sm:p-8"
+                        >
                             <div class="max-w-xl space-y-3">
-                                <div class="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
-                                    <span class="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-100 backdrop-blur-sm">
+                                <div
+                                    class="flex flex-wrap items-center gap-2 text-xs text-zinc-300"
+                                >
+                                    <span
+                                        class="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-100 backdrop-blur-sm"
+                                    >
                                         (t!(discover_featured))
                                     </span>
                                     if let Some(y) = feat.year {
@@ -161,19 +181,25 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                                     }
                                     if feat.vote_average > 0.0 {
                                         <span class="text-zinc-500">"·"</span>
-                                        <span class="font-mono tabular-nums text-zinc-200">(format!("★ {:.1}", feat.vote_average))</span>
+                                        <span class="font-mono tabular-nums text-zinc-200">
+                                            (format!("★ {:.1}", feat.vote_average))
+                                        </span>
                                     }
                                     if let Some(ref st) = hero_status {
                                         status_badge(status: st)
                                     }
                                 </div>
 
-                                <h1 class="text-2xl font-semibold tracking-tight text-white sm:text-3xl">
+                                <h1
+                                    class="text-2xl font-semibold tracking-tight text-white sm:text-3xl"
+                                >
                                     (&feat.title)
                                 </h1>
 
                                 if !feat.overview.is_empty() {
-                                    <p class="line-clamp-2 text-sm leading-relaxed text-zinc-300">
+                                    <p
+                                        class="line-clamp-2 text-sm leading-relaxed text-zinc-300"
+                                    >
                                         (&feat.overview)
                                     </p>
                                 }
@@ -201,14 +227,24 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                 if !trending_movies.is_empty() {
                     <section class="space-y-4">
                         <div class="flex items-center justify-between">
-                            <h2 class="text-base font-semibold tracking-tight text-zinc-100">(t!(discover_trending_movies))</h2>
-                            <span class="font-mono text-xs tabular-nums text-zinc-500">(t!(discover_this_week))</span>
+                            <h2
+                                class="text-base font-semibold tracking-tight text-zinc-100"
+                            >
+                                (t!(discover_trending_movies))
+                            </h2>
+                            <span class="font-mono text-xs tabular-nums text-zinc-500">
+                                (t!(discover_this_week))
+                            </span>
                         </div>
-                        <div class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                        <div
+                            class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
+                        >
                             for item in trending_movies.iter().take(12) {
                                 media_card(
                                     item: item,
-                                    local_status: movie_statuses.get(&item.tmdb_id).map(String::as_str),
+                                    local_status: movie_statuses
+                                        .get(&item.tmdb_id)
+                                        .map(String::as_str)
                                 )
                             }
                         </div>
@@ -218,14 +254,24 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                 if !trending_tv.is_empty() {
                     <section class="space-y-4">
                         <div class="flex items-center justify-between">
-                            <h2 class="text-base font-semibold tracking-tight text-zinc-100">(t!(discover_trending_tv))</h2>
-                            <span class="font-mono text-xs tabular-nums text-zinc-500">(t!(discover_this_week))</span>
+                            <h2
+                                class="text-base font-semibold tracking-tight text-zinc-100"
+                            >
+                                (t!(discover_trending_tv))
+                            </h2>
+                            <span class="font-mono text-xs tabular-nums text-zinc-500">
+                                (t!(discover_this_week))
+                            </span>
                         </div>
-                        <div class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                        <div
+                            class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
+                        >
                             for item in trending_tv.iter().take(12) {
                                 media_card(
                                     item: item,
-                                    local_status: tv_statuses.get(&item.tmdb_id).map(String::as_str),
+                                    local_status: tv_statuses
+                                        .get(&item.tmdb_id)
+                                        .map(String::as_str)
                                 )
                             }
                         </div>
@@ -249,7 +295,8 @@ pub async fn global_search_results(
         (false, Vec::new(), None, HashMap::new(), HashMap::new())
     } else {
         let state: &AppState = context(cx);
-        let results: std::result::Result<Vec<MediaSummary>, String> = if !state.tmdb.is_configured() {
+        let results: std::result::Result<Vec<MediaSummary>, String> = if !state.tmdb.is_configured()
+        {
             Err(t!(search_tmdb_missing).resolve(cx).into_owned())
         } else {
             state
@@ -284,12 +331,18 @@ pub async fn global_search_results(
     };
 
     let empty_query = String::new();
-    let results_heading = t!(search_results_for, query: trimmed.as_str()).resolve(cx).into_owned();
+    let results_heading = t!(search_results_for, query: trimmed.as_str())
+        .resolve(cx)
+        .into_owned();
 
     Ok(view! {
         if active {
-            <section class="mb-8 space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/80 p-5">
-                <div class="flex items-center justify-between gap-3 border-b border-zinc-800/80 pb-3">
+            <section
+                class="mb-8 space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/80 p-5"
+            >
+                <div
+                    class="flex items-center justify-between gap-3 border-b border-zinc-800/80 pb-3"
+                >
                     <div class="flex items-baseline gap-2.5">
                         <h2 class="text-sm font-semibold text-zinc-100">
                             (&results_heading)
@@ -312,14 +365,20 @@ pub async fn global_search_results(
                 } else if items.is_empty() {
                     <p class="py-4 text-sm text-zinc-400">(t!(search_no_results))</p>
                 } else {
-                    <div class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                    <div
+                        class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
+                    >
                         for item in items.iter().take(18) {
                             media_card(
                                 item: item,
                                 local_status: match item.kind {
-                                    MediaKind::Movie => movie_statuses.get(&item.tmdb_id).map(String::as_str),
-                                    MediaKind::Tv => tv_statuses.get(&item.tmdb_id).map(String::as_str),
-                                },
+                                    MediaKind::Movie => movie_statuses
+                                        .get(&item.tmdb_id)
+                                        .map(String::as_str),
+                                    MediaKind::Tv => tv_statuses
+                                        .get(&item.tmdb_id)
+                                        .map(String::as_str),
+                                }
                             )
                         }
                     </div>

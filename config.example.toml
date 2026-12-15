@@ -5,6 +5,11 @@
 [server]
 host = "127.0.0.1"
 port = 3000
+# Optional: listen on a Unix domain socket instead of host:port (for local reverse proxies like Nginx/Caddy).
+# When set, Mediarr binds this socket path instead of opening a TCP port and cleans it up on graceful exit.
+# unix_socket = "/run/mediarr/mediarr.sock"
+# Optional octal permissions applied to the Unix socket file (accepts string like "0660" or octal 0o660).
+# unix_socket_mode = "0660"
 base_url = "http://localhost:3000"
 
 [database]
@@ -50,6 +55,9 @@ admin_emails = ["admin@example.com"]
 enabled = false
 display_name = "Authelia"
 issuer_url = "https://auth.example.com"
+# Optional: send backend OIDC discovery/token/userinfo requests over Authelia's local Unix domain socket
+# (browser login redirects still use the public HTTPS issuer_url / authorization_endpoint).
+# unix_socket = "/run/authelia/authelia.sock"
 client_id = "mediarr"
 client_secret = ""
 scopes = ["openid", "profile", "email", "groups"]
@@ -72,6 +80,8 @@ language = "en-US"
 [indexers.prowlarr]
 # Point to your external Prowlarr instance URL and API key.
 url = "http://127.0.0.1:9696"
+# Optional: connect to Prowlarr over a local Unix domain socket (or set url = "unix:///run/prowlarr/prowlarr.sock").
+# unix_socket = "/run/prowlarr/prowlarr.sock"
 api_key = ""
 timeout_seconds = 30
 min_seeders = 1
@@ -111,6 +121,8 @@ negate = false
 
 [downloads.qbittorrent]
 url = "http://127.0.0.1:8080"
+# Optional: connect to a Unix domain socket bridge (e.g. socat) instead of TCP.
+# unix_socket = "/run/qbittorrent/qbittorrent.sock"
 # Matches the pre-seeded dev credentials in devenv.nix (`devenv up`). Change for production.
 username = "admin"
 password = "adminadmin"
@@ -123,6 +135,8 @@ auto_import = true
 # Push notifications via ntfy.sh or a self-hosted ntfy server.
 enabled = false
 url = "https://ntfy.sh"
+# Optional: publish over a local ntfy Unix domain socket (ntfy `listen-unix`), or set url = "unix:///run/ntfy/ntfy.sock".
+# unix_socket = "/run/ntfy/ntfy.sock"
 topic = ""
 # Optional authentication: set either an access token (tk_...) OR username + password.
 token = ""
@@ -146,6 +160,9 @@ download_failed = true
 # Notify Jellyfin immediately when downloaded movies or TV episodes are imported (like Radarr/Sonarr).
 enabled = false
 url = "http://127.0.0.1:8096"
+# Optional: connect over Jellyfin's Kestrel Unix domain socket (or set url = "unix:///run/jellyfin/jellyfin.sock").
+# If Jellyfin uses a custom BaseUrl (e.g. /jellyfin), keep url = "http://localhost/jellyfin" alongside unix_socket.
+# unix_socket = "/run/jellyfin/jellyfin.sock"
 # Create an API key in Jellyfin Dashboard -> API Keys.
 api_key = ""
 # "targeted" (recommended; POST /Library/Media/Updated with exact imported file paths)

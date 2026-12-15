@@ -3,6 +3,7 @@ pub mod ntfy;
 pub mod prowlarr;
 pub mod qbittorrent;
 pub mod tmdb;
+pub mod transport;
 
 #[derive(Debug, Clone)]
 pub struct HealthStatus {

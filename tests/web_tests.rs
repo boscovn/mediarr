@@ -442,7 +442,10 @@ async fn ui_i18n_switches_between_en_and_es_and_admin_can_override_media_languag
         .unwrap();
     assert_eq!(es_login.status(), StatusCode::OK);
     let es_login_html = es_login.text().await.unwrap();
-    assert!(es_login_html.contains("lang=\"es\""), "expected html lang=es");
+    assert!(
+        es_login_html.contains("lang=\"es\""),
+        "expected html lang=es"
+    );
     assert!(es_login_html.contains("Iniciar sesión"));
 
     // 2. Register Admin user, switch UI language to Spanish via POST /locale
@@ -475,7 +478,12 @@ async fn ui_i18n_switches_between_en_and_es_and_admin_can_override_media_languag
         .unwrap();
     assert_eq!(switch_es.status(), StatusCode::SEE_OTHER);
     assert_eq!(
-        switch_es.headers().get("location").unwrap().to_str().unwrap(),
+        switch_es
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "/requests"
     );
 
@@ -854,4 +862,229 @@ async fn admin_status_displays_jellyfin_health_and_triggers_manual_refresh() {
     }
 
     server_handle.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_socket_server_serves_ssr_pages_enforces_mode_and_cleans_up() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use topcoat::context::{Cx, context};
+    use topcoat::router::response::Response;
+    use topcoat::router::{Body, Method, OriginPolicy, RouteFn, Router};
+
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Refuse to overwrite an existing non-socket file
+    let regular_file = tmp.path().join("not-a-socket");
+    std::fs::write(&regular_file, b"hello").unwrap();
+    let err = mediarr::server::bind_unix_listener(&regular_file, None).unwrap_err();
+    assert!(
+        err.to_string().contains("not a socket"),
+        "expected non-socket error, got: {err:#}"
+    );
+    assert!(regular_file.exists(), "regular file must not be removed");
+
+    // 2. Replace a stale (unconnected) socket file cleanly
+    let stale_sock = tmp.path().join("stale.sock");
+    {
+        let _old = std::os::unix::net::UnixListener::bind(&stale_sock).unwrap();
+    }
+    assert!(stale_sock.exists());
+    let (rebound, guard) = mediarr::server::bind_unix_listener(&stale_sock, Some(0o660)).unwrap();
+    let mode = std::fs::metadata(&stale_sock).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o660, "expected socket mode 0660, got {mode:04o}");
+
+    // 3. Refuse to hijack an active socket
+    let active_err = mediarr::server::bind_unix_listener(&stale_sock, None).unwrap_err();
+    assert!(
+        active_err.to_string().contains("already in use"),
+        "expected active socket error, got: {active_err:#}"
+    );
+    drop(rebound);
+    drop(guard);
+    assert!(
+        !stale_sock.exists(),
+        "UnixSocketGuard must remove socket on drop"
+    );
+
+    // 4. Spin up UDS mock servers for Jellyfin and ntfy
+    let jf_sock = tmp.path().join("jellyfin.sock");
+    let jf_refreshes = Arc::new(AtomicUsize::new(0));
+    let jf_router = Router::builder()
+        .with(OriginPolicy::dangerous_disable())
+        .with(jf_refreshes.clone())
+        .route(RouteFn::new(
+            Method::GET,
+            "/System/Info",
+            |_cx: &Cx, _body: Body| {
+                Box::pin(async move {
+                    Ok(Response::builder()
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(
+                            r#"{"ServerName":"UDS Jellyfin","Version":"10.10.7"}"#,
+                        ))?)
+                })
+            },
+        ))
+        .route(RouteFn::new(
+            Method::POST,
+            "/Library/Refresh",
+            |cx: &Cx, _body: Body| {
+                let counter = context::<Arc<AtomicUsize>>(cx).clone();
+                Box::pin(async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(Response::builder().status(204).body(Body::empty())?)
+                })
+            },
+        ))
+        .build();
+    let (jf_listener, _jf_guard) = mediarr::server::bind_unix_listener(&jf_sock, None).unwrap();
+    let jf_handle = tokio::spawn(async move {
+        let _ = topcoat::serve(jf_listener, jf_router).await;
+    });
+
+    let ntfy_sock = tmp.path().join("ntfy.sock");
+    let ntfy_posts = Arc::new(AtomicUsize::new(0));
+    let ntfy_router = Router::builder()
+        .with(OriginPolicy::dangerous_disable())
+        .with(ntfy_posts.clone())
+        .route(RouteFn::new(
+            Method::GET,
+            "/v1/health",
+            |_cx: &Cx, _body: Body| {
+                Box::pin(async move {
+                    Ok(Response::builder()
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(r#"{"healthy":true}"#))?)
+                })
+            },
+        ))
+        .route(RouteFn::new(Method::POST, "/", |cx: &Cx, _body: Body| {
+            let counter = context::<Arc<AtomicUsize>>(cx).clone();
+            Box::pin(async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(Response::builder()
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"id":"uds-msg"}"#))?)
+            })
+        }))
+        .build();
+    let (ntfy_listener, _ntfy_guard) =
+        mediarr::server::bind_unix_listener(&ntfy_sock, None).unwrap();
+    let ntfy_handle = tokio::spawn(async move {
+        let _ = topcoat::serve(ntfy_listener, ntfy_router).await;
+    });
+
+    // 5. Launch Mediarr itself on a Unix domain socket with mode 0660
+    let app_sock = tmp.path().join("nested").join("mediarr.sock");
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.server.unix_socket = Some(app_sock.clone());
+    cfg.server.unix_socket_mode = Some(0o660);
+    cfg.server.base_url = "http://localhost".into();
+    cfg.auth.secure_cookies = false;
+    cfg.metadata.tmdb.api_key = String::new();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.downloads.qbittorrent.url = String::new();
+    cfg.notifications.jellyfin.enabled = true;
+    cfg.notifications.jellyfin.unix_socket = Some(jf_sock.clone());
+    cfg.notifications.jellyfin.api_key = "jf_uds_secret_key".into();
+    cfg.notifications.ntfy.enabled = true;
+    cfg.notifications.ntfy.unix_socket = Some(ntfy_sock.clone());
+    cfg.notifications.ntfy.topic = "uds-alerts".into();
+    cfg.notifications.ntfy.token = "tk_uds_secret_token".into();
+    cfg.validate().unwrap();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool).unwrap();
+    let router = app::build_router(state, None);
+
+    let (app_listener, app_guard) =
+        mediarr::server::bind_unix_listener(&app_sock, Some(0o660)).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_handle = tokio::spawn(async move {
+        let _guard = app_guard;
+        let _ = topcoat::serve_until(app_listener, router, async move {
+            let _ = shutdown_rx.await;
+        })
+        .await;
+    });
+
+    let jar = Arc::new(Jar::default());
+    let client = reqwest::Client::builder()
+        .unix_socket(app_sock.as_path())
+        .cookie_provider(jar)
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    // Unauthenticated GET /login works over UDS
+    let login_resp = client.get("http://localhost/login").send().await.unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    assert!(login_resp.text().await.unwrap().contains("Mediarr"));
+
+    // Register first admin user over UDS
+    let reg = client
+        .post("http://localhost/register")
+        .header("Origin", "http://localhost")
+        .form(&[
+            ("email", "admin@uds.test"),
+            ("username", "udsadmin"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg.status(), StatusCode::SEE_OTHER);
+
+    // /admin/status shows UDS server listen address + UDS Jellyfin & ntfy health
+    let status_html = client
+        .get("http://localhost/admin/status")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        status_html.contains(&format!("unix:{} (mode 0660)", app_sock.display())),
+        "expected server UDS address in status page"
+    );
+    assert!(status_html.contains("Connected (UDS Jellyfin v10.10.7)"));
+    assert!(status_html.contains(&format!("unix:{}", jf_sock.display())));
+    assert!(status_html.contains("Connected (topic: uds-alerts)"));
+    assert!(status_html.contains(&format!("unix:{}", ntfy_sock.display())));
+    assert!(!status_html.contains("jf_uds_secret_key"));
+    assert!(!status_html.contains("tk_uds_secret_token"));
+
+    // Trigger Jellyfin refresh and ntfy test alert over UDS
+    let jf_post = client
+        .post("http://localhost/admin/status/jellyfin-refresh")
+        .header("Origin", "http://localhost")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(jf_post.status(), StatusCode::SEE_OTHER);
+    assert_eq!(jf_refreshes.load(Ordering::SeqCst), 1);
+
+    let ntfy_post = client
+        .post("http://localhost/admin/status/ntfy-test")
+        .header("Origin", "http://localhost")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ntfy_post.status(), StatusCode::SEE_OTHER);
+    assert_eq!(ntfy_posts.load(Ordering::SeqCst), 1);
+
+    // Graceful shutdown cleans up the Unix socket file
+    let _ = shutdown_tx.send(());
+    server_handle.await.unwrap();
+    assert!(
+        !app_sock.exists(),
+        "Mediarr socket file should be cleaned up on graceful shutdown"
+    );
+
+    jf_handle.abort();
+    ntfy_handle.abort();
 }

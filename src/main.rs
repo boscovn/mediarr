@@ -1,14 +1,11 @@
-use std::net::SocketAddr;
-
-use anyhow::Context;
-use tokio::net::TcpListener;
 use topcoat::asset::AssetBundle;
-use tracing::{info, warn};
+use tracing::warn;
 use tracing_subscriber::EnvFilter;
 
 use mediarr::app;
 use mediarr::config::Config;
 use mediarr::db;
+use mediarr::server;
 use mediarr::services::worker;
 use mediarr::state::AppState;
 
@@ -22,14 +19,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let config = Config::load_default()?;
-    let bind_addr: SocketAddr = format!("{}:{}", config.server.host, config.server.port)
-        .parse()
-        .with_context(|| {
-            format!(
-                "invalid server.host / server.port: {}:{}",
-                config.server.host, config.server.port
-            )
-        })?;
+    let server_config = config.server.clone();
 
     let pool = db::connect(&config.database.path).await?;
     let state = AppState::new(config, pool)?;
@@ -49,14 +39,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let router = app::build_router(state, assets);
-    let listener = TcpListener::bind(bind_addr)
-        .await
-        .with_context(|| format!("failed to bind Mediarr on {bind_addr}"))?;
-
-    info!("Mediarr listening on http://{bind_addr}");
-    topcoat::serve(listener, router)
-        .await
-        .context("Topcoat HTTP server exited with error")?;
+    server::serve(&server_config, router).await?;
 
     Ok(())
 }

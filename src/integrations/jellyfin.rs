@@ -7,12 +7,14 @@ use reqwest::header::{ACCEPT, AUTHORIZATION};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{JellyfinConfig, JellyfinUpdateMode, MediaConfig};
+use crate::config::{DEFAULT_JELLYFIN_URL, JellyfinConfig, JellyfinUpdateMode, MediaConfig};
 use crate::integrations::HealthStatus;
+use crate::integrations::transport::ResolvedEndpoint;
 
 #[derive(Clone)]
 pub struct JellyfinClient {
     http: Client,
+    endpoint: ResolvedEndpoint,
     config: JellyfinConfig,
 }
 
@@ -20,10 +22,13 @@ impl fmt::Debug for JellyfinClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JellyfinClient")
             .field("enabled", &self.config.enabled)
-            .field("url", &self.config.url)
+            .field("target", &self.endpoint.display_target)
             .field("update_mode", &self.config.update_mode)
             .field("api_key_set", &!self.config.api_key.trim().is_empty())
-            .field("remote_movie_directory", &self.config.remote_movie_directory)
+            .field(
+                "remote_movie_directory",
+                &self.config.remote_movie_directory,
+            )
             .field("remote_tv_directory", &self.config.remote_tv_directory)
             .finish()
     }
@@ -51,22 +56,38 @@ struct JellyfinSystemInfo {
 
 impl JellyfinClient {
     pub fn new(config: JellyfinConfig) -> anyhow::Result<Self> {
-        let http = Client::builder()
+        let endpoint = ResolvedEndpoint::resolve(
+            &config.url,
+            config.unix_socket.as_deref(),
+            &[DEFAULT_JELLYFIN_URL, "http://localhost:8096"],
+        )
+        .context("invalid Jellyfin endpoint configuration")?;
+        let builder = Client::builder()
             .timeout(Duration::from_secs(config.timeout_seconds))
-            .user_agent("mediarr/0.1")
+            .user_agent("mediarr/0.1");
+        let http = endpoint
+            .apply_to_builder(builder)?
             .build()
             .context("failed to build Jellyfin HTTP client")?;
-        Ok(Self { http, config })
+        Ok(Self {
+            http,
+            endpoint,
+            config,
+        })
     }
 
     pub fn is_enabled(&self) -> bool {
         self.config.enabled
-            && !self.config.url.trim().is_empty()
+            && self.endpoint.is_configured()
             && !self.config.api_key.trim().is_empty()
     }
 
     pub fn config(&self) -> &JellyfinConfig {
         &self.config
+    }
+
+    pub fn display_target(&self) -> &str {
+        &self.endpoint.display_target
     }
 
     fn auth_header_value(&self) -> String {
@@ -82,7 +103,8 @@ impl JellyfinClient {
     }
 
     fn apply_auth(&self, req: RequestBuilder) -> RequestBuilder {
-        req.header(AUTHORIZATION, self.auth_header_value())
+        self.endpoint
+            .apply_default_headers(req.header(AUTHORIZATION, self.auth_header_value()))
     }
 
     /// Maps an imported local library file path to the path Jellyfin sees.
@@ -149,7 +171,8 @@ impl JellyfinClient {
         let mut updates = Vec::new();
         for path in destination_paths {
             let mapped = self.map_media_path(media_config, media_type, path);
-            if !mapped.trim().is_empty() && !updates.iter().any(|u: &MediaPathUpdate| u.path == mapped)
+            if !mapped.trim().is_empty()
+                && !updates.iter().any(|u: &MediaPathUpdate| u.path == mapped)
             {
                 updates.push(MediaPathUpdate {
                     path: mapped,
@@ -174,8 +197,7 @@ impl JellyfinClient {
             return self.refresh_library().await;
         }
 
-        let base = self.config.url.trim().trim_end_matches('/');
-        let url = format!("{base}/Library/Media/Updated");
+        let url = self.endpoint.url_for_path("/Library/Media/Updated");
         let body = MediaUpdateInfoRequest { updates };
 
         let req = self
@@ -183,11 +205,12 @@ impl JellyfinClient {
             .post(&url)
             .header(ACCEPT, "application/json")
             .json(&body);
-        let resp = self
-            .apply_auth(req)
-            .send()
-            .await
-            .with_context(|| format!("failed to notify Jellyfin at {base}"))?;
+        let resp = self.apply_auth(req).send().await.with_context(|| {
+            format!(
+                "failed to notify Jellyfin at {}",
+                self.endpoint.display_target
+            )
+        })?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -212,15 +235,15 @@ impl JellyfinClient {
             bail!("Jellyfin notifications are not enabled or configured in config.toml");
         }
 
-        let base = self.config.url.trim().trim_end_matches('/');
-        let url = format!("{base}/Library/Refresh");
+        let url = self.endpoint.url_for_path("/Library/Refresh");
 
         let req = self.http.post(&url).header(ACCEPT, "application/json");
-        let resp = self
-            .apply_auth(req)
-            .send()
-            .await
-            .with_context(|| format!("failed to trigger Jellyfin library refresh at {base}"))?;
+        let resp = self.apply_auth(req).send().await.with_context(|| {
+            format!(
+                "failed to trigger Jellyfin library refresh at {}",
+                self.endpoint.display_target
+            )
+        })?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -247,8 +270,7 @@ impl JellyfinClient {
             return HealthStatus::unhealthy("URL or API key not configured in config.toml");
         }
 
-        let base = self.config.url.trim().trim_end_matches('/');
-        let url = format!("{base}/System/Info");
+        let url = self.endpoint.url_for_path("/System/Info");
         let req = self.http.get(&url).header(ACCEPT, "application/json");
 
         match self.apply_auth(req).send().await {
