@@ -57,11 +57,10 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Build static musl binary and bundle assets
-        env:
-          RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           export ${{ matrix.cc_env }}=musl-gcc
-          cargo build --release --locked --target ${{ matrix.target }} -p mediarr
+          RUSTFLAGS="-C target-feature=+crt-static" \
+            cargo build --release --locked --target ${{ matrix.target }} -p mediarr
           cargo build --release --locked -p bundle-assets
 
           BIN="./target/${{ matrix.target }}/release/mediarr"
