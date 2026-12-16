@@ -52,8 +52,16 @@ media_browse_discover = Browse Discover
 media_all = All
 media_pending = Pending
 media_minutes = { $count } min
-media_seasons_count = { $count } season(s)
-media_episodes_count = { $count } episodes
+media_seasons_count =
+    { $count ->
+        [one] { $count } season
+       *[other] { $count } seasons
+    }
+media_episodes_count =
+    { $count ->
+        [one] { $count } episode
+       *[other] { $count } episodes
+    }
 media_season_n = Season { $number }
 media_episode_n = Episode { $number }
 
@@ -106,7 +114,14 @@ library_subtitle = Tracked movies and series across your configured library fold
 library_scan_button = Scan Libraries
 library_scan_local_button = Scan Local Libraries
 library_series_empty = No series tracked yet.
-library_scan_done = Library scan complete: { $movies } movie(s) and { $episodes } episode(s) matched.
+library_scan_done =
+    Library scan complete: { $movies ->
+        [one] { $movies } movie
+       *[other] { $movies } movies
+    } and { $episodes ->
+        [one] { $episodes } episode
+       *[other] { $episodes } episodes
+    } matched.
 
 # Movie & TV detail
 movie_load_error = Failed to load movie from TMDB: { $error }
@@ -220,7 +235,11 @@ activity_import_now = Import Now
 activity_remove = Remove
 activity_msg_synced = Synced download status with qBittorrent
 activity_msg_not_found = Download not found
-activity_msg_imported = Imported { $count } file(s)
+activity_msg_imported =
+    { $count ->
+        [one] Imported { $count } file
+       *[other] Imported { $count } files
+    }
 activity_msg_removed = Download entry removed
 
 # Admin Users
@@ -287,7 +306,7 @@ error_404_body = The page you requested does not exist or may have been moved.
 error_400_title = Invalid Request
 error_400_body = The request URL or parameter is malformed.
 admin_status_movies_ratio = Movies (Avail / Total)
-admin_status_series_episodes = Series / Episodes
+admin_status_series_episodes = Series / Available Episodes
 admin_status_pending_active = Pending / Active DLs
 admin_status_config_heading = Active config.toml Settings
 admin_status_server_addr = Server Address
@@ -300,7 +319,11 @@ admin_status_import_mode = Import Mode
 admin_status_prowlarr_url = Prowlarr URL (Torrents only)
 admin_status_qbit_url = qBittorrent URL
 admin_status_scoring_rules = Scoring Rules Loaded
-admin_status_rules_count = { $count } rules
+admin_status_rules_count =
+    { $count ->
+        [one] { $count } rule
+       *[other] { $count } rules
+    }
 admin_status_audio_languages = Default Audio Languages
 admin_status_auth_local_oidc = Local + OIDC ({ $provider })
 admin_status_auth_oidc_only = OIDC Only ({ $provider })

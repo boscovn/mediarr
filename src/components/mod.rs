@@ -244,14 +244,15 @@ pub async fn language_override_panel(
             </div>
 
             <form method="POST" action=(action) class="mt-4 space-y-4">
-                <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-                    <div>
-                        <label class="block text-[11px] font-medium text-zinc-400">
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    <div class="min-w-0">
+                        <label for="lang-priority-1" class="block text-[11px] font-medium text-zinc-400">
                             (t!(lang_priority_1))
                         </label>
                         <select
+                            id="lang-priority-1"
                             name="lang_1"
-                            class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-100 outline-none focus:border-zinc-600"
+                            class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 pl-2.5 pr-8 text-xs text-zinc-100 text-ellipsis outline-none focus:border-zinc-600"
                         >
                             for (code, label) in &options {
                                 <option value=(*code) selected=(slot_1 == *code)>(label)</option>
@@ -259,13 +260,14 @@ pub async fn language_override_panel(
                         </select>
                     </div>
 
-                    <div>
-                        <label class="block text-[11px] font-medium text-zinc-400">
+                    <div class="min-w-0">
+                        <label for="lang-priority-2" class="block text-[11px] font-medium text-zinc-400">
                             (t!(lang_priority_2))
                         </label>
                         <select
+                            id="lang-priority-2"
                             name="lang_2"
-                            class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-100 outline-none focus:border-zinc-600"
+                            class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 pl-2.5 pr-8 text-xs text-zinc-100 text-ellipsis outline-none focus:border-zinc-600"
                         >
                             <option value="" selected=(slot_2.is_empty())>(t!(lang_none_option))</option>
                             for (code, label) in &options {
@@ -274,13 +276,14 @@ pub async fn language_override_panel(
                         </select>
                     </div>
 
-                    <div>
-                        <label class="block text-[11px] font-medium text-zinc-400">
+                    <div class="min-w-0">
+                        <label for="lang-priority-3" class="block text-[11px] font-medium text-zinc-400">
                             (t!(lang_priority_3))
                         </label>
                         <select
+                            id="lang-priority-3"
                             name="lang_3"
-                            class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-100 outline-none focus:border-zinc-600"
+                            class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 pl-2.5 pr-8 text-xs text-zinc-100 text-ellipsis outline-none focus:border-zinc-600"
                         >
                             <option value="" selected=(slot_3.is_empty())>(t!(lang_none_option))</option>
                             for (code, label) in &options {
@@ -289,13 +292,14 @@ pub async fn language_override_panel(
                         </select>
                     </div>
 
-                    <div>
-                        <label class="block text-[11px] font-medium text-zinc-400">
+                    <div class="min-w-0">
+                        <label for="lang-prefer-dual" class="block text-[11px] font-medium text-zinc-400">
                             (t!(lang_dual_option))
                         </label>
                         <select
+                            id="lang-prefer-dual"
                             name="prefer_dual_audio"
-                            class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-100 outline-none focus:border-zinc-600"
+                            class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 pl-2.5 pr-8 text-xs text-zinc-100 text-ellipsis outline-none focus:border-zinc-600"
                         >
                             <option value="inherit" selected=(dual_val == "inherit")>(t!(lang_inherit_default))</option>
                             <option value="true" selected=(dual_val == "true")>(t!(lang_enabled))</option>
@@ -303,13 +307,14 @@ pub async fn language_override_panel(
                         </select>
                     </div>
 
-                    <div>
-                        <label class="block text-[11px] font-medium text-zinc-400">
+                    <div class="min-w-0">
+                        <label for="lang-reject-unlisted" class="block text-[11px] font-medium text-zinc-400">
                             (t!(lang_strict_option))
                         </label>
                         <select
+                            id="lang-reject-unlisted"
                             name="strict_languages"
-                            class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-100 outline-none focus:border-zinc-600"
+                            class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 pl-2.5 pr-8 text-xs text-zinc-100 text-ellipsis outline-none focus:border-zinc-600"
                         >
                             <option value="inherit" selected=(strict_val == "inherit")>(t!(lang_inherit_default))</option>
                             <option value="true" selected=(strict_val == "true")>(t!(lang_strict_on))</option>
@@ -456,6 +461,8 @@ pub async fn app_shell(
         )
     };
 
+    let aria_current = move |key: &str| if active == key { "page" } else { "false" };
+
     Ok(view! {
         <div class="flex min-h-screen bg-zinc-950 text-zinc-200">
             <aside class="sticky top-0 hidden h-screen w-56 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950 md:flex lg:w-60">
@@ -571,15 +578,15 @@ pub async fn app_shell(
 
             <div class="flex min-w-0 flex-1 flex-col">
                 <header class="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/85 backdrop-blur-md">
-                    <div class="mx-auto flex h-14 w-full max-w-[1320px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
-                        <a href=(href!(crate::app::discover)) class="flex shrink-0 items-center gap-2 md:hidden">
+                    <div class="mx-auto flex w-full max-w-[1320px] flex-wrap items-center justify-between gap-x-3 gap-y-2.5 px-4 py-2.5 sm:px-6 md:h-14 md:flex-nowrap md:py-0 lg:px-8">
+                        <a href=(href!(crate::app::discover)) class="order-1 flex shrink-0 items-center gap-2 md:hidden">
                             <span class="flex h-7 w-7 items-center justify-center rounded-md bg-zinc-100 text-zinc-950">
                                 <span class="block h-3.5 w-3.5">icon(data: lucide::FILM)</span>
                             </span>
                             <span class="text-sm font-semibold tracking-tight text-zinc-50">"Mediarr"</span>
                         </a>
 
-                        <div class="relative flex-1 max-w-md">
+                        <div class="relative order-3 w-full basis-full md:order-none md:max-w-md md:flex-1 md:basis-auto">
                             <span class="pointer-events-none absolute left-3 top-1/2 block h-4 w-4 -translate-y-1/2 text-zinc-500">
                                 icon(data: lucide::SEARCH)
                             </span>
@@ -594,7 +601,7 @@ pub async fn app_shell(
                             >
                         </div>
 
-                        <div class="flex items-center gap-2 md:hidden">
+                        <div class="order-2 flex shrink-0 items-center gap-2 md:hidden">
                             locale_switcher()
                             <form method="POST" action=(href!(crate::app::logout::logout))>
                                 <button
@@ -608,23 +615,29 @@ pub async fn app_shell(
                         </div>
                     </div>
 
-                    <nav class="flex items-center gap-1 overflow-x-auto border-t border-zinc-800/60 px-4 py-2 md:hidden">
-                        <a href=(href!(crate::app::discover)) class=(mobile_link("discover"))>(t!(nav_discover))</a>
-                        <a href=(href!(crate::app::movie::page)) class=(mobile_link("movies"))>(t!(nav_movies))</a>
-                        <a href=(href!(crate::app::tv::page)) class=(mobile_link("tv"))>(t!(nav_tv))</a>
-                        <a href=(href!(crate::app::library::page)) class=(mobile_link("library"))>(t!(nav_library))</a>
-                        <a href=(href!(crate::app::requests::page)) class=(mobile_link("requests"))>
+                    <nav
+                        id="mobile-nav"
+                        class="flex items-center gap-1.5 overflow-x-auto scroll-smooth scroll-px-4 whitespace-nowrap border-t border-zinc-800/60 px-4 py-2 md:hidden"
+                    >
+                        <a href=(href!(crate::app::discover)) aria-current=(aria_current("discover")) class=(mobile_link("discover"))>(t!(nav_discover))</a>
+                        <a href=(href!(crate::app::movie::page)) aria-current=(aria_current("movies")) class=(mobile_link("movies"))>(t!(nav_movies))</a>
+                        <a href=(href!(crate::app::tv::page)) aria-current=(aria_current("tv")) class=(mobile_link("tv"))>(t!(nav_tv))</a>
+                        <a href=(href!(crate::app::library::page)) aria-current=(aria_current("library")) class=(mobile_link("library"))>(t!(nav_library))</a>
+                        <a href=(href!(crate::app::requests::page)) aria-current=(aria_current("requests")) class=(mobile_link("requests"))>
                             (t!(nav_requests))
                             if pending_count > 0 {
                                 <span class="rounded-full bg-zinc-100 px-1.5 font-mono text-[10px] font-semibold text-zinc-950">(pending_count)</span>
                             }
                         </a>
-                        <a href=(href!(crate::app::activity::page)) class=(mobile_link("activity"))>(t!(nav_activity))</a>
+                        <a href=(href!(crate::app::activity::page)) aria-current=(aria_current("activity")) class=(mobile_link("activity"))>(t!(nav_activity))</a>
                         if user.is_admin() {
-                            <a href=(href!(crate::app::admin::users::page)) class=(mobile_link("admin-users"))>(t!(nav_users))</a>
-                            <a href=(href!(crate::app::admin::status::page)) class=(mobile_link("admin-status"))>(t!(nav_system))</a>
+                            <a href=(href!(crate::app::admin::users::page)) aria-current=(aria_current("admin-users")) class=(mobile_link("admin-users"))>(t!(nav_users))</a>
+                            <a href=(href!(crate::app::admin::status::page)) aria-current=(aria_current("admin-status")) class=(mobile_link("admin-status"))>(t!(nav_system))</a>
                         }
                     </nav>
+                    <script>
+                        "(function(){var n=document.getElementById(`mobile-nav`);if(n){if(n.offsetParent){var a=n.querySelector(`[aria-current=page]`);if(a){if(a.scrollIntoView){a.scrollIntoView({inline:`center`,block:`nearest`});}}}}})();"
+                    </script>
                 </header>
 
                 <main class="mx-auto w-full max-w-[1320px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">

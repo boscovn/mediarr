@@ -1,12 +1,12 @@
 use serde::Deserialize;
 use topcoat::Result;
-use topcoat::context::{Cx, context};
+use topcoat::context::{Cx, context, memoize};
 use topcoat::metadata::Metadata;
 use topcoat::router::content::Form;
 use topcoat::router::error::{SeeOther, see_other};
 use topcoat::router::{StatusCode, href, module_param, page, route};
 use topcoat::runtime::{Signal, shard, signal};
-use topcoat::view::{View, emit, live, view};
+use topcoat::view::{View, class, emit, live, view};
 
 use crate::components::{
     alert_box, app_shell, detected_audio_badges, language_override_panel, status_badge,
@@ -14,8 +14,8 @@ use crate::components::{
 use crate::db::media::{self, UpsertMovie};
 use crate::db::requests as db_requests;
 use crate::i18n::{active_locale_code, strip_isolates, t};
-use crate::integrations::tmdb::is_not_found_error;
-use crate::services::auth::{require_admin, require_user};
+use crate::integrations::tmdb::{MovieDetails, is_not_found_error};
+use crate::services::auth::{current_user, require_admin, require_user};
 use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
 use crate::services::languages::{
     MediaLanguageOverride, format_preference_summary, language_display_name,
@@ -68,7 +68,29 @@ fn parse_tri_bool(val: &str) -> Option<bool> {
     }
 }
 
-#[page(with(Metadata::new().title(t!(title_movie))))]
+#[memoize(as_ref)]
+async fn load_movie_details(
+    cx: &Cx,
+    id: i64,
+) -> std::result::Result<MovieDetails, (String, bool)> {
+    let state: &AppState = context(cx);
+    state
+        .tmdb
+        .movie_details(id)
+        .await
+        .map_err(|err| (err.to_string(), is_not_found_error(&err)))
+}
+
+#[page(with(Metadata::from_fn(async |cx| {
+    if current_user(cx).await.ok().and_then(|u| u.as_ref()).is_some()
+        && let Ok(&id) = tmdb_id(cx)
+        && let Ok(movie) = load_movie_details(cx, id).await
+        && !movie.title.is_empty()
+    {
+        return Ok(Metadata::new().title(format!("{} — Mediarr", movie.title)));
+    }
+    Ok(Metadata::new().title(t!(title_movie)))
+})))]
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let id = *tmdb_id(cx)?;
@@ -82,10 +104,11 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let latest_request = db_requests::find_latest_for_media(&state.db, "movie", id)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
-    let tmdb_details = state.tmdb.movie_details(id).await;
-    if let Err(ref err) = tmdb_details
-        && is_not_found_error(err)
-    {
+    let tmdb_details = load_movie_details(cx, id)
+        .await
+        .cloned()
+        .map_err(Clone::clone);
+    if let Err((_, true)) = tmdb_details {
         crate::app::set_response_status(cx, StatusCode::NOT_FOUND);
     }
 
@@ -111,8 +134,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             user: &user,
             active: "movies",
             match tmdb_details {
-                Err(err) => {
-                    let err_str = err.to_string();
+                Err((err_str, _)) => {
                     let err_text = t!(movie_load_error, error: err_str.as_str()).resolve(cx).into_owned();
                     <div class="space-y-4">
                         alert_box(kind: "error", message: &err_text)
@@ -171,7 +193,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
                                 <div class="flex flex-1 flex-col justify-between space-y-4">
                                     <div class="space-y-2.5">
-                                        <div class="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+                                        <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-zinc-400">
                                             <span class="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-200">
                                                 (t!(media_movie))
                                             </span>
@@ -187,11 +209,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                 <span class="font-mono tabular-nums text-zinc-300">(y)</span>
                                             }
                                             if let Some(rt) = runtime {
-                                                <span class="text-zinc-600">"·"</span>
-                                                <span class="font-mono tabular-nums">(t!(media_minutes, count: rt))</span>
+                                                <span class="font-mono tabular-nums text-zinc-300">(t!(media_minutes, count: rt))</span>
                                             }
                                             if movie.vote_average > 0.0 {
-                                                <span class="text-zinc-600">"·"</span>
                                                 <span class="font-mono font-medium tabular-nums text-zinc-200">(format!("★ {:.1}", movie.vote_average))</span>
                                             }
                                         </div>
@@ -629,6 +649,7 @@ async fn movie_releases_shard(
                                         </thead>
                                         <tbody class="divide-y divide-zinc-800/60">
                                             for scored in list.iter().take(40) {
+                                                let seeders = scored.release.seeder_count();
                                                 <tr class="transition hover:bg-zinc-900/80">
                                                     <td class="py-3 pr-4">
                                                         <div class="text-sm font-medium text-zinc-100">(&scored.release.title)</div>
@@ -650,7 +671,12 @@ async fn movie_releases_shard(
                                                     </td>
                                                     <td class="whitespace-nowrap px-3 py-3 text-xs text-zinc-400">(&scored.release.indexer)</td>
                                                     <td class="whitespace-nowrap px-3 py-3 font-mono text-xs tabular-nums text-zinc-300">(format_bytes(scored.release.size))</td>
-                                                    <td class="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums text-emerald-400">(scored.release.seeder_count())</td>
+                                                    <td class=(class!(
+                                                        "whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums",
+                                                        "text-emerald-400" if seeders > 0 else "text-red-400"
+                                                    ))>
+                                                        (seeders)
+                                                    </td>
                                                     <td class="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums text-zinc-200">(scored.score)</td>
                                                     <td class="whitespace-nowrap py-3 pl-3 text-right">
                                                         if let Some(dl_url) = scored.release.preferred_download_link() {

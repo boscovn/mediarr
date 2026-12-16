@@ -69,34 +69,41 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 } else {
                     <form method="POST" action=(href!(submit)) class="space-y-4">
                         <div>
-                            <label class="block text-xs font-medium text-zinc-400">
+                            <label for="register-email" class="block text-xs font-medium text-zinc-400">
                                 (t!(register_email))
                             </label>
                             <input
+                                id="register-email"
                                 type="email"
                                 name="email"
+                                autocomplete="email"
                                 required=(true)
                                 class="mt-1.5 h-10 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 outline-none transition focus:border-zinc-500"
                             >
                         </div>
                         <div>
-                            <label class="block text-xs font-medium text-zinc-400">
+                            <label for="register-username" class="block text-xs font-medium text-zinc-400">
                                 (t!(register_username))
                             </label>
                             <input
+                                id="register-username"
                                 type="text"
                                 name="username"
+                                autocomplete="username"
                                 required=(true)
                                 class="mt-1.5 h-10 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 outline-none transition focus:border-zinc-500"
                             >
                         </div>
                         <div>
-                            <label class="block text-xs font-medium text-zinc-400">
+                            <label for="register-password" class="block text-xs font-medium text-zinc-400">
                                 (t!(register_password))
                             </label>
                             <input
+                                id="register-password"
                                 type="password"
                                 name="password"
+                                autocomplete="new-password"
+                                minlength="8"
                                 required=(true)
                                 class="mt-1.5 h-10 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 outline-none transition focus:border-zinc-500"
                             >

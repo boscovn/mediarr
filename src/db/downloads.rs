@@ -24,6 +24,31 @@ pub struct Download {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, FromRow)]
+pub struct DownloadView {
+    pub id: i64,
+    pub media_type: String,
+    pub movie_id: Option<i64>,
+    pub tv_show_id: Option<i64>,
+    pub tmdb_id: Option<i64>,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+    pub request_id: Option<i64>,
+    pub title: String,
+    pub indexer_name: String,
+    pub info_hash: Option<String>,
+    pub tag: String,
+    pub download_url: String,
+    pub size_bytes: i64,
+    pub qbittorrent_state: String,
+    pub progress: f64,
+    pub content_path: Option<String>,
+    pub status: String,
+    pub error_message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct NewDownload {
     pub media_type: String,
@@ -117,6 +142,30 @@ pub async fn list_all(pool: &SqlitePool, limit: i64) -> anyhow::Result<Vec<Downl
                 progress, content_path, status, error_message, created_at, updated_at
          FROM downloads
          ORDER BY created_at DESC, id DESC
+         LIMIT ?",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+pub async fn list_all_with_tmdb(
+    pool: &SqlitePool,
+    limit: i64,
+) -> anyhow::Result<Vec<DownloadView>> {
+    let rows = sqlx::query_as::<_, DownloadView>(
+        "SELECT d.id, d.media_type, d.movie_id, d.tv_show_id,
+                COALESCE(m.tmdb_id, t.tmdb_id, r.tmdb_id) AS tmdb_id,
+                d.season_number, d.episode_number, d.request_id,
+                d.title, d.indexer_name, d.info_hash, d.tag, d.download_url, d.size_bytes,
+                d.qbittorrent_state, d.progress, d.content_path, d.status, d.error_message,
+                d.created_at, d.updated_at
+         FROM downloads d
+         LEFT JOIN movies m ON m.id = d.movie_id
+         LEFT JOIN tv_shows t ON t.id = d.tv_show_id
+         LEFT JOIN media_requests r ON r.id = d.request_id
+         ORDER BY d.created_at DESC, d.id DESC
          LIMIT ?",
     )
     .bind(limit)

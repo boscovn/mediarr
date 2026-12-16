@@ -30,7 +30,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let state: &AppState = context(cx);
     let flash = take_flash(cx);
 
-    let list = downloads::list_all(&state.db, 100)
+    let list = downloads::list_all_with_tmdb(&state.db, 100)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
 
@@ -77,6 +77,21 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             } else {
                                 t!(media_series).resolve(cx).into_owned()
                             };
+                            let detail_href = dl.tmdb_id.map(|id| {
+                                if dl.media_type == "movie" {
+                                    href!(
+                                        crate::app::movie::tmdb_id::page,
+                                        crate::app::movie::tmdb_id::tmdb_id: id
+                                    )
+                                    .resolve(cx)
+                                } else {
+                                    href!(
+                                        crate::app::tv::tmdb_id::page,
+                                        crate::app::tv::tmdb_id::tmdb_id: id
+                                    )
+                                    .resolve(cx)
+                                }
+                            });
                             let season_chip = dl.season_number.map(|s| match dl.episode_number {
                                 Some(e) => format!("S{s:02}E{e:02}"),
                                 None => {
@@ -106,7 +121,18 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                             status_badge(status: &dl.status)
                                             <span class="font-mono text-xs text-zinc-500">(&dl.tag)</span>
                                         </div>
-                                        <div class="truncate text-sm font-medium text-zinc-100">(&dl.title)</div>
+                                        <div class="truncate text-sm font-medium text-zinc-100">
+                                            if let Some(link) = detail_href {
+                                                <a
+                                                    href=(link)
+                                                    class="transition hover:text-white hover:underline"
+                                                >
+                                                    (&dl.title)
+                                                </a>
+                                            } else {
+                                                (&dl.title)
+                                            }
+                                        </div>
                                         <div class="flex flex-wrap gap-3 font-mono text-xs tabular-nums text-zinc-500">
                                             if !dl.indexer_name.is_empty() {
                                                 <span>(&indexer_text)</span>

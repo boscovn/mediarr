@@ -88,24 +88,28 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 if local_enabled {
                     <form method="POST" action=(href!(submit)) class="space-y-4">
                         <div>
-                            <label class="block text-xs font-medium text-zinc-400">
+                            <label for="login-identifier" class="block text-xs font-medium text-zinc-400">
                                 (t!(login_identifier))
                             </label>
                             <input
+                                id="login-identifier"
                                 type="text"
                                 name="identifier"
+                                autocomplete="username"
                                 required=(true)
                                 autofocus=(!oidc_enabled)
                                 class="mt-1.5 h-10 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 outline-none transition focus:border-zinc-500"
                             >
                         </div>
                         <div>
-                            <label class="block text-xs font-medium text-zinc-400">
+                            <label for="login-password" class="block text-xs font-medium text-zinc-400">
                                 (t!(login_password))
                             </label>
                             <input
+                                id="login-password"
                                 type="password"
                                 name="password"
+                                autocomplete="current-password"
                                 required=(true)
                                 class="mt-1.5 h-10 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 outline-none transition focus:border-zinc-500"
                             >

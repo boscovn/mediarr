@@ -5,7 +5,7 @@ use topcoat::metadata::Metadata;
 use topcoat::router::content::Form;
 use topcoat::router::error::{SeeOther, see_other};
 use topcoat::router::{href, page, route};
-use topcoat::view::{View, view};
+use topcoat::view::{View, class, view};
 
 use crate::components::{alert_box, app_shell};
 use crate::db::{requests as db_requests, users};
@@ -70,27 +70,43 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 <section class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5">
                     <h2 class="text-sm font-semibold text-zinc-100">(t!(admin_users_create_heading))</h2>
                     <form method="POST" action=(href!(create)) class="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-4">
-                        <input
-                            type="email"
-                            name="email"
-                            placeholder=(&email_ph)
-                            required=(true)
-                            class="h-9 rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-600"
-                        >
-                        <input
-                            type="text"
-                            name="username"
-                            placeholder=(&username_ph)
-                            required=(true)
-                            class="h-9 rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-600"
-                        >
-                        <input
-                            type="password"
-                            name="password"
-                            placeholder=(&password_ph)
-                            required=(true)
-                            class="h-9 rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-600"
-                        >
+                        <div>
+                            <label for="admin-create-email" class="sr-only">(t!(register_email))</label>
+                            <input
+                                id="admin-create-email"
+                                type="email"
+                                name="email"
+                                autocomplete="email"
+                                placeholder=(&email_ph)
+                                required=(true)
+                                class="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-600"
+                            >
+                        </div>
+                        <div>
+                            <label for="admin-create-username" class="sr-only">(t!(register_username))</label>
+                            <input
+                                id="admin-create-username"
+                                type="text"
+                                name="username"
+                                autocomplete="username"
+                                placeholder=(&username_ph)
+                                required=(true)
+                                class="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-600"
+                            >
+                        </div>
+                        <div>
+                            <label for="admin-create-password" class="sr-only">(t!(register_password))</label>
+                            <input
+                                id="admin-create-password"
+                                type="password"
+                                name="password"
+                                autocomplete="new-password"
+                                minlength="8"
+                                placeholder=(&password_ph)
+                                required=(true)
+                                class="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-600"
+                            >
+                        </div>
                         <button
                             type="submit"
                             class="h-9 rounded-lg bg-zinc-100 px-4 text-sm font-medium text-zinc-950 transition hover:bg-white"
@@ -142,11 +158,20 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 </div>
 
                                 <div class="col-span-2 order-3 lg:col-span-1 lg:order-2">
+                                    let is_self = u.id == admin.id;
                                     <form method="POST" action=(href!(update)) class="flex flex-wrap items-center gap-x-4 gap-y-2.5">
                                         <input type="hidden" name="user_id" value=(u.id)>
+                                        if is_self {
+                                            <input type="hidden" name="role" value=(&u.role)>
+                                        }
                                         <select
                                             name="role"
-                                            class="h-8 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-100 outline-none focus:border-zinc-600"
+                                            disabled=(is_self)
+                                            class=(class!(
+                                                "h-8 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 text-xs outline-none focus:border-zinc-600",
+                                                "cursor-not-allowed text-zinc-500 opacity-60" if is_self
+                                                else "text-zinc-100"
+                                            ))
                                         >
                                             <option value="user" selected=(u.role == "user")>(t!(admin_users_role_user))</option>
                                             <option value="admin" selected=(u.role == "admin")>(t!(role_admin))</option>
@@ -216,11 +241,17 @@ pub async fn create(cx: &Cx, Form(form): Form<CreateUserForm>) -> Result<SeeOthe
 
 #[route(POST "./update")]
 pub async fn update(cx: &Cx, Form(form): Form<UpdateUserForm>) -> Result<SeeOther> {
-    let _admin = require_admin(cx).await?;
+    let admin = require_admin(cx).await?;
     let state: &AppState = context(cx);
     let base = href!(page).resolve(cx);
 
-    let role = if form.role == "admin" { "admin" } else { "user" };
+    let role = if form.user_id == admin.id {
+        admin.role.as_str()
+    } else if form.role == "admin" {
+        "admin"
+    } else {
+        "user"
+    };
     let auto_movies = form.auto_approve_movies.is_some();
     let auto_tv = form.auto_approve_tv.is_some();
 

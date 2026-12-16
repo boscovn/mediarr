@@ -52,8 +52,16 @@ media_browse_discover = Ir a Explorar
 media_all = Todo
 media_pending = Pendiente
 media_minutes = { $count } min
-media_seasons_count = { $count } temporada(s)
-media_episodes_count = { $count } episodios
+media_seasons_count =
+    { $count ->
+        [one] { $count } temporada
+       *[other] { $count } temporadas
+    }
+media_episodes_count =
+    { $count ->
+        [one] { $count } episodio
+       *[other] { $count } episodios
+    }
 media_season_n = Temporada { $number }
 media_episode_n = Episodio { $number }
 
@@ -106,7 +114,14 @@ library_subtitle = Películas y series registradas en tus carpetas de biblioteca
 library_scan_button = Escanear bibliotecas
 library_scan_local_button = Escanear bibliotecas locales
 library_series_empty = Aún no hay series registradas.
-library_scan_done = Escaneo completado: { $movies } película(s) y { $episodes } episodio(s) encontrados.
+library_scan_done =
+    Escaneo completado: { $movies ->
+        [one] { $movies } película
+       *[other] { $movies } películas
+    } y { $episodes ->
+        [one] { $episodes } episodio
+       *[other] { $episodes } episodios
+    } encontrados.
 
 # Movie & TV detail
 movie_load_error = No se pudo cargar la película desde TMDB: { $error }
@@ -220,7 +235,11 @@ activity_import_now = Importar ahora
 activity_remove = Quitar
 activity_msg_synced = Estado de descargas sincronizado con qBittorrent
 activity_msg_not_found = Descarga no encontrada
-activity_msg_imported = Se importaron { $count } archivo(s)
+activity_msg_imported =
+    { $count ->
+        [one] Se importó { $count } archivo
+       *[other] Se importaron { $count } archivos
+    }
 activity_msg_removed = Entrada de descarga eliminada
 
 # Admin Users
@@ -287,7 +306,7 @@ error_404_body = La página solicitada no existe o ha sido movida.
 error_400_title = Solicitud no válida
 error_400_body = La URL o el parámetro de la solicitud no es válido.
 admin_status_movies_ratio = Películas (Disp. / Total)
-admin_status_series_episodes = Series / Episodios
+admin_status_series_episodes = Series / Episodios disponibles
 admin_status_pending_active = Pendientes / Descargas activas
 admin_status_config_heading = Configuración activa de config.toml
 admin_status_server_addr = Dirección del servidor
@@ -300,7 +319,11 @@ admin_status_import_mode = Modo de importación
 admin_status_prowlarr_url = URL de Prowlarr (solo torrents)
 admin_status_qbit_url = URL de qBittorrent
 admin_status_scoring_rules = Reglas de puntuación cargadas
-admin_status_rules_count = { $count } reglas
+admin_status_rules_count =
+    { $count ->
+        [one] { $count } regla
+       *[other] { $count } reglas
+    }
 admin_status_audio_languages = Idiomas de audio predeterminados
 admin_status_auth_local_oidc = Local + OIDC ({ $provider })
 admin_status_auth_oidc_only = Solo OIDC ({ $provider })

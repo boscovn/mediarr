@@ -70,6 +70,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         ("partial", t!(status_partial).resolve(cx).into_owned()),
         ("downloading", t!(status_downloading).resolve(cx).into_owned()),
         ("requested", t!(status_requested).resolve(cx).into_owned()),
+        ("failed", t!(status_failed).resolve(cx).into_owned()),
     ];
 
     Ok(view! {

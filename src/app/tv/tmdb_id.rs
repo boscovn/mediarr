@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 use topcoat::Result;
-use topcoat::context::{Cx, context};
+use topcoat::context::{Cx, context, memoize};
 use topcoat::metadata::Metadata;
 use topcoat::router::content::Form;
 use topcoat::router::error::{SeeOther, see_other};
@@ -17,8 +17,8 @@ use crate::components::{
 use crate::db::media::{self, Episode, UpsertEpisode, UpsertSeason, UpsertTvShow};
 use crate::db::requests::EpisodeRef;
 use crate::i18n::{active_locale_code, strip_isolates, t};
-use crate::integrations::tmdb::{TvSeasonDetails, is_not_found_error};
-use crate::services::auth::{require_admin, require_user};
+use crate::integrations::tmdb::{TvDetails, TvSeasonDetails, is_not_found_error};
+use crate::services::auth::{current_user, require_admin, require_user};
 use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
 use crate::services::languages::{
     MediaLanguageOverride, format_preference_summary, language_display_name,
@@ -68,7 +68,26 @@ fn parse_tri_bool(val: &str) -> Option<bool> {
     }
 }
 
-#[page(with(Metadata::new().title(t!(title_series))))]
+#[memoize(as_ref)]
+async fn load_tv_details(cx: &Cx, id: i64) -> std::result::Result<TvDetails, (String, bool)> {
+    let state: &AppState = context(cx);
+    state
+        .tmdb
+        .tv_details(id)
+        .await
+        .map_err(|err| (err.to_string(), is_not_found_error(&err)))
+}
+
+#[page(with(Metadata::from_fn(async |cx| {
+    if current_user(cx).await.ok().and_then(|u| u.as_ref()).is_some()
+        && let Ok(&id) = tmdb_id(cx)
+        && let Ok(show) = load_tv_details(cx, id).await
+        && !show.name.is_empty()
+    {
+        return Ok(Metadata::new().title(format!("{} — Mediarr", show.name)));
+    }
+    Ok(Metadata::new().title(t!(title_series)))
+})))]
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let id = *tmdb_id(cx)?;
@@ -91,10 +110,11 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         .map(|s| (s.season_number, s.status.clone()))
         .collect();
 
-    let tmdb_show = state.tmdb.tv_details(id).await;
-    if let Err(ref err) = tmdb_show
-        && is_not_found_error(err)
-    {
+    let tmdb_show = load_tv_details(cx, id)
+        .await
+        .cloned()
+        .map_err(Clone::clone);
+    if let Err((_, true)) = tmdb_show {
         crate::app::set_response_status(cx, StatusCode::NOT_FOUND);
     }
     let default_season = tmdb_show
@@ -125,8 +145,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             user: &user,
             active: "tv",
             match tmdb_show {
-                Err(err) => {
-                    let err_str = err.to_string();
+                Err((err_str, _)) => {
                     let err_text = t!(tv_load_error, error: err_str.as_str()).resolve(cx).into_owned();
                     <div class="space-y-4">
                         alert_box(kind: "error", message: &err_text)
@@ -193,7 +212,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
                                 <div class="flex flex-1 flex-col justify-between space-y-4">
                                     <div class="space-y-2.5">
-                                        <div class="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+                                        <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-zinc-400">
                                             <span class="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-200">
                                                 (t!(media_series))
                                             </span>
@@ -208,12 +227,10 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                             if let Some(y) = year {
                                                 <span class="font-mono tabular-nums text-zinc-300">(y)</span>
                                             }
-                                            <span class="text-zinc-600">"·"</span>
-                                            <span class="font-mono tabular-nums">
+                                            <span class="font-mono tabular-nums text-zinc-300">
                                                 (t!(media_seasons_count, count: show.number_of_seasons))
                                             </span>
                                             if show.vote_average > 0.0 {
-                                                <span class="text-zinc-600">"·"</span>
                                                 <span class="font-mono font-medium tabular-nums text-zinc-200">(format!("★ {:.1}", show.vote_average))</span>
                                             }
                                         </div>
@@ -514,6 +531,12 @@ async fn tv_season_episodes_shard(
                 alert_box(kind: "error", message: &err)
             }
             Ok(sd) => {
+                let no_selectable_episodes = sd.episodes.iter().all(|ep| {
+                    local_episodes
+                        .get(&ep.episode_number)
+                        .map(|e| e.status.as_str())
+                        == Some("available")
+                });
                 <div class="space-y-4">
                     <div class="flex flex-wrap items-center justify-between gap-3">
                         <div class="text-sm font-medium text-zinc-200">
@@ -627,11 +650,13 @@ async fn tv_season_episodes_shard(
                                 type="text"
                                 name="note"
                                 placeholder=(&ep_note_placeholder)
-                                class="h-9 w-full max-w-sm rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-600"
+                                disabled=(no_selectable_episodes)
+                                class="h-9 w-full max-w-sm rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-600 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                             <button
                                 type="submit"
-                                class="h-9 rounded-lg bg-zinc-100 px-4 text-sm font-medium text-zinc-950 transition hover:bg-white"
+                                disabled=(no_selectable_episodes)
+                                class="h-9 rounded-lg bg-zinc-100 px-4 text-sm font-medium text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
                             >
                                 if user.can_auto_approve_tv() {
                                     (t!(tv_request_episodes_auto))
@@ -984,6 +1009,7 @@ async fn tv_releases_shard(
                                         </thead>
                                         <tbody class="divide-y divide-zinc-800/60">
                                             for scored in list.iter().take(40) {
+                                                let seeders = scored.release.seeder_count();
                                                 let grab_ep = if scored.meta.is_season_pack {
                                                     0
                                                 } else {
@@ -1016,7 +1042,12 @@ async fn tv_releases_shard(
                                                     </td>
                                                     <td class="whitespace-nowrap px-3 py-3 text-xs text-zinc-400">(&scored.release.indexer)</td>
                                                     <td class="whitespace-nowrap px-3 py-3 font-mono text-xs tabular-nums text-zinc-300">(format_bytes(scored.release.size))</td>
-                                                    <td class="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums text-emerald-400">(scored.release.seeder_count())</td>
+                                                    <td class=(class!(
+                                                        "whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums",
+                                                        "text-emerald-400" if seeders > 0 else "text-red-400"
+                                                    ))>
+                                                        (seeders)
+                                                    </td>
                                                     <td class="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums text-zinc-200">(scored.score)</td>
                                                     <td class="whitespace-nowrap py-3 pl-3 text-right">
                                                         if let Some(dl_url) = scored.release.preferred_download_link() {
