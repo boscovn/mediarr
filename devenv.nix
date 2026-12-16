@@ -15,6 +15,7 @@
     mdbook
     cargo-nextest
     cargo-deny
+    act
   ];
 
   treefmt = {
@@ -147,11 +148,22 @@
       rm -f data/mediarr.db data/mediarr.db-shm data/mediarr.db-wal data/mediarr.db-journal
       echo "Removed local SQLite database files under data/."
     '';
+
+    test-release.exec = ''
+      set -euo pipefail
+      exec act workflow_dispatch \
+        -W .github/workflows/release.yml \
+        -j build-binaries \
+        --matrix target:x86_64-unknown-linux-musl \
+        -P ubuntu-24.04=catthehacker/ubuntu:act-24.04 \
+        --input tag=v0.0.0-local \
+        "$@"
+    '';
   };
 
   enterShell = ''
     echo "Mediarr dev shell ready ($(rustc --version), topcoat ${pkgs.topcoat-cli.version}, tailwindcss ${pkgs.tailwindcss_4.version})"
     echo "Services: devenv up (starts qBittorrent on :8080)"
-    echo "Commands: dev | check | bootstrap-dev | docs-serve | db-reset | bundle-release | treefmt"
+    echo "Commands: dev | check | bootstrap-dev | docs-serve | db-reset | bundle-release | test-release | treefmt"
   '';
 }
