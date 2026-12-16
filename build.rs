@@ -21,14 +21,10 @@ fn main() {
     watch_dir(Path::new("src"));
 
     let mut tw = topcoat::tailwind::BuildConfig::new().input("styles.css");
-    if let Ok(bin) = std::env::var("TAILWIND_CLI") {
-        if !bin.is_empty() {
-            tw = tw.executable(bin);
-        } else {
-            tw = tw.executable("tailwindcss");
-        }
-    } else {
-        tw = tw.executable("tailwindcss");
+    if let Ok(bin) = std::env::var("TAILWIND_CLI")
+        && !bin.trim().is_empty()
+    {
+        tw = tw.executable(bin);
     }
     tw.render().unwrap();
 

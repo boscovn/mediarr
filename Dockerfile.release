@@ -23,10 +23,14 @@ COPY --chown=65532:65532 ${TARGETARCH}/config /config
 COPY --chown=65532:65532 ${TARGETARCH}/data /data
 
 ENV MEDIARR_CONFIG=/config/config.toml \
+    MEDIARR_DATA_DIR=/data \
     RUST_LOG=mediarr=info,topcoat=info,sqlx=warn
 
 EXPOSE 3000
 
+# /config: read-only config.toml
+# /data: app data (SQLite DB and caches — recommended on fast SSD storage)
+# Mount bulk media & downloads separately (e.g. /media) on your HDD/NAS volume.
 VOLUME ["/config", "/data"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

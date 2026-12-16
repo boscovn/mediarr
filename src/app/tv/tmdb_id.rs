@@ -110,10 +110,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         .map(|s| (s.season_number, s.status.clone()))
         .collect();
 
-    let tmdb_show = load_tv_details(cx, id)
-        .await
-        .cloned()
-        .map_err(Clone::clone);
+    let tmdb_show = load_tv_details(cx, id).await.cloned().map_err(Clone::clone);
     if let Err((_, true)) = tmdb_show {
         crate::app::set_response_status(cx, StatusCode::NOT_FOUND);
     }
@@ -416,10 +413,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 }
 
 #[route(POST "./language")]
-pub async fn update_language(
-    cx: &Cx,
-    Form(form): Form<LanguageOverrideForm>,
-) -> Result<SeeOther> {
+pub async fn update_language(cx: &Cx, Form(form): Form<LanguageOverrideForm>) -> Result<SeeOther> {
     let _admin = require_admin(cx).await?;
     let id = *tmdb_id(cx)?;
     let state: &AppState = context(cx);
@@ -458,7 +452,10 @@ pub async fn update_language(
     };
 
     let (override_cfg, flash_text) = if form.mode == "reset" {
-        (MediaLanguageOverride::default(), FlashText::LangOverrideReset)
+        (
+            MediaLanguageOverride::default(),
+            FlashText::LangOverrideReset,
+        )
     } else {
         let raw_langs = vec![form.lang_1, form.lang_2, form.lang_3];
         let normalized = normalize_language_list(&raw_langs);
@@ -503,26 +500,31 @@ async fn tv_season_episodes_shard(
         .await
         .map_err(|e| {
             let err_str = e.to_string();
-            t!(season_load_error, season: season, error: err_str.as_str()).resolve(cx).into_owned()
+            t!(season_load_error, season: season, error: err_str.as_str())
+                .resolve(cx)
+                .into_owned()
         });
 
-    let local_episodes: HashMap<i32, Episode> = match media::find_tv_show_by_tmdb(&state.db, tmdb_id)
-        .await
-        .ok()
-        .flatten()
-    {
-        Some(show) => media::list_episodes(&state.db, show.id)
+    let local_episodes: HashMap<i32, Episode> =
+        match media::find_tv_show_by_tmdb(&state.db, tmdb_id)
             .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|e| e.season_number == season)
-            .map(|e| (e.episode_number, e))
-            .collect(),
-        None => HashMap::new(),
-    };
+            .ok()
+            .flatten()
+        {
+            Some(show) => media::list_episodes(&state.db, show.id)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|e| e.season_number == season)
+                .map(|e| (e.episode_number, e))
+                .collect(),
+            None => HashMap::new(),
+        };
 
     let season_code = format!("S{season:02}");
-    let search_whole_label = t!(tv_search_whole_season, code: season_code.as_str()).resolve(cx).into_owned();
+    let search_whole_label = t!(tv_search_whole_season, code: season_code.as_str())
+        .resolve(cx)
+        .into_owned();
     let ep_note_placeholder = t!(tv_episodes_note_placeholder).resolve(cx).into_owned();
 
     Ok(view! {

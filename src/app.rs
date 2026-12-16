@@ -89,12 +89,20 @@ impl Layer for SecurityHeadersLayer {
         Box::pin(async move {
             let mut response = next.run(cx, body).await?;
             let headers = response.headers_mut();
-            headers.entry(header::X_CONTENT_TYPE_OPTIONS).or_insert(HeaderValue::from_static("nosniff"));
-            headers.entry(header::X_FRAME_OPTIONS).or_insert(HeaderValue::from_static("DENY"));
-            headers.entry(header::REFERRER_POLICY).or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
+            headers
+                .entry(header::X_CONTENT_TYPE_OPTIONS)
+                .or_insert(HeaderValue::from_static("nosniff"));
+            headers
+                .entry(header::X_FRAME_OPTIONS)
+                .or_insert(HeaderValue::from_static("DENY"));
+            headers
+                .entry(header::REFERRER_POLICY)
+                .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
             headers
                 .entry(HeaderName::from_static("permissions-policy"))
-                .or_insert(HeaderValue::from_static("camera=(), microphone=(), geolocation=()"));
+                .or_insert(HeaderValue::from_static(
+                    "camera=(), microphone=(), geolocation=()",
+                ));
             Ok(response)
         })
     }

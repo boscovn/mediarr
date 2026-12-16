@@ -10,30 +10,8 @@ pub const ORIGINAL_LANGUAGE_TOKEN: &str = "original";
 
 /// Ordered catalog of selectable audio/dub language options for the admin override UI.
 pub const SELECTABLE_LANGUAGES: &[&str] = &[
-    "original",
-    "es-ES",
-    "es-419",
-    "es",
-    "en",
-    "ja",
-    "ko",
-    "fr",
-    "fr-CA",
-    "de",
-    "it",
-    "pt-BR",
-    "pt",
-    "ca",
-    "ru",
-    "zh",
-    "hi",
-    "pl",
-    "nl",
-    "sv",
-    "no",
-    "da",
-    "tr",
-    "ar",
+    "original", "es-ES", "es-419", "es", "en", "ja", "ko", "fr", "fr-CA", "de", "it", "pt-BR",
+    "pt", "ca", "ru", "zh", "hi", "pl", "nl", "sv", "no", "da", "tr", "ar",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,8 +131,7 @@ static RE_SUB_TAG: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-static RE_WEBDL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\bweb[\s._\-]?dl\b").unwrap());
+static RE_WEBDL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bweb[\s._\-]?dl\b").unwrap());
 
 static RE_DUAL_PAIR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -471,7 +448,10 @@ pub fn detect_release_audio(release_title: &str, media_titles: &[&str]) -> Detec
     }
 
     // 3. Detect multi / dual / dubbed markers.
-    if has_any_token(&lower, &["multi", "multi-audio", "multiaudio", "multi-lang"]) {
+    if has_any_token(
+        &lower,
+        &["multi", "multi-audio", "multiaudio", "multi-lang"],
+    ) {
         audio.is_multi = true;
     }
     if has_any_token(
@@ -724,7 +704,9 @@ pub fn score_release_language(
             let bonus = rank_bonus(rank);
             outcome.score_delta += bonus;
             outcome.matched_language = norm_orig.or_else(|| Some("original".to_string()));
-            outcome.reasons.push(format!("+{bonus} multi/dual-original"));
+            outcome
+                .reasons
+                .push(format!("+{bonus} multi/dual-original"));
             if pref.prefer_dual_audio {
                 outcome.score_delta += 100;
                 outcome.reasons.push("+100 dual/multi-audio".to_string());
@@ -812,7 +794,10 @@ fn match_detected_to_target(
 
     // Regional target (e.g. "es-ES" or "es-419") accepts generic base tag ("es") as Broad match,
     // while keeping explicit conflicting regions ("es-419" vs "es-ES") distinct!
-    if target.contains('-') && !detected.contains('-') && base_language(target).eq_ignore_ascii_case(detected) {
+    if target.contains('-')
+        && !detected.contains('-')
+        && base_language(target).eq_ignore_ascii_case(detected)
+    {
         return Some(MatchQuality::Broad);
     }
 

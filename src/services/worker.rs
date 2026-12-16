@@ -99,13 +99,8 @@ pub async fn sync_downloads_once_with_grace(
                         "Tracked download missing from qBittorrent; marking failed"
                     );
                     let missing_reason = "Torrent not found in qBittorrent (it may have failed to add or been removed from the client)";
-                    downloads::update_status(
-                        &state.db,
-                        dl.id,
-                        "failed",
-                        Some(missing_reason),
-                    )
-                    .await?;
+                    downloads::update_status(&state.db, dl.id, "failed", Some(missing_reason))
+                        .await?;
 
                     reconcile_failed_download_media(&state.db, &dl).await?;
                     notifications::notify_download_failed(state, &dl, missing_reason).await;

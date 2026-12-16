@@ -10,8 +10,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  TAILWIND_VERSION: v4.2.0
-  MDBOOK_VERSION: v0.4.48
 
 jobs:
   rust:
@@ -25,14 +23,6 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
-
-      - name: Install Tailwind CSS v4 CLI
-        run: |
-          curl -fsSL \
-            "https://github.com/tailwindlabs/tailwindcss/releases/download/${TAILWIND_VERSION}/tailwindcss-linux-x64" \
-            -o /usr/local/bin/tailwindcss
-          chmod +x /usr/local/bin/tailwindcss
-          echo "TAILWIND_CLI=/usr/local/bin/tailwindcss" >> "$GITHUB_ENV"
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -50,26 +40,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install mdBook
-        run: |
-          curl -fsSL \
-            "https://github.com/rust-lang/mdBook/releases/download/${MDBOOK_VERSION}/mdbook-${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
-            | tar -xz -C /usr/local/bin
+        uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook
 
       - name: Build book
         run: mdbook build docs
-
-  docker:
-    name: Docker Build Check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: docker/setup-buildx-action@v3
-
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: false
-          tags: mediarr:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max

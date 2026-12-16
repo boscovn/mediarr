@@ -1,6 +1,10 @@
 # Mediarr Configuration File
-# Copy this file to `config.toml` (or set MEDIARR_CONFIG=/path/to/config.toml)
-# and fill in your API keys, paths, and integration URLs.
+# Resolution order when --config / MEDIARR_CONFIG are not set:
+#   1. ./config.toml (local dev checkout)
+#   2. $XDG_CONFIG_HOME/mediarr/config.toml (~/.config/mediarr/config.toml)
+#   3. /etc/mediarr/config.toml (or /etc/mediarr/config)
+#   4. $XDG_CONFIG_DIRS/mediarr/config.toml (/etc/xdg/mediarr/config.toml)
+# Copy this file to one of those locations and fill in your API keys, paths, and URLs.
 
 [server]
 host = "127.0.0.1"
@@ -16,9 +20,17 @@ base_url = "http://localhost:3000"
 trusted_proxies = []
 
 [database]
-path = "./data/mediarr.db"
+# App data directory holds the SQLite database (and caches) — keep this on fast local/SSD storage.
+# When omitted, defaults to <data_dir>/mediarr.db where <data_dir> resolves in order:
+#   MEDIARR_DATA_DIR -> systemd $STATE_DIRECTORY (/var/lib/mediarr) -> $XDG_DATA_HOME/mediarr
+#   -> ~/.local/share/mediarr (regular users) -> /var/lib/mediarr (system services).
+# Uncomment to override (e.g. "./data/mediarr.db" for local development):
+# path = "/var/lib/mediarr/mediarr.db"
 
 [media]
+# Bulk media & download directories — typically placed on a separate bulk drive/HDD/NAS
+# (keep downloads and libraries on the same filesystem so hardlinks work without copying).
+# For local development with `devenv up`, ./data/... is convenient; in production use e.g. /srv/media/...
 movie_directory = "./data/media/movies"
 tv_directory = "./data/media/tv"
 download_directory = "./data/downloads"

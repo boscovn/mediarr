@@ -10,23 +10,25 @@ The published release image packages a statically linked `musl` binary on top of
 
 ## Quick Start with Docker Compose
 
+Keep **app data** (SQLite database & caches in `/data`, ideally on an SSD) separate from **bulk media & downloads** (e.g. `/media` on an HDD or NAS):
+
 1. Create directories and copy `config.example.toml`:
 
 ```bash
-mkdir -p config data/downloads data/media/movies data/media/tv
+mkdir -p config data /srv/media/downloads /srv/media/movies /srv/media/tv
 curl -fsSL https://raw.githubusercontent.com/boscovn/mediarr/main/config.example.toml -o config/config.toml
 ```
 
 2. Edit `config/config.toml`:
    - Set `[server].host = "0.0.0.0"` (required inside a container so published ports reach Mediarr)
-   - Set `[database].path = "/data/mediarr.db"`
-   - Set `[media].movie_directory = "/data/media/movies"`, `tv_directory = "/data/media/tv"`, `download_directory = "/data/downloads"`
+   - Leave `[database].path` unset (the container sets `MEDIARR_DATA_DIR=/data`, so SQLite defaults to `/data/mediarr.db`)
+   - Set `[media].movie_directory = "/media/movies"`, `tv_directory = "/media/tv"`, `download_directory = "/media/downloads"`
    - Fill in `[metadata.tmdb].api_key`, `[indexers.prowlarr]`, and `[downloads.qbittorrent]`
 
-3. Ensure the non-root container user (`65532:65532`) can read `/config` and write `/data`:
+3. Ensure the non-root container user (`65532:65532`) can read `/config` and write `/data` and your bulk media volume:
 
 ```bash
-chown -R 65532:65532 config data
+chown -R 65532:65532 config data /srv/media
 ```
 
 4. Create `compose.yaml`:
@@ -41,10 +43,12 @@ services:
       - "127.0.0.1:3000:3000"
     environment:
       MEDIARR_CONFIG: /config/config.toml
+      MEDIARR_DATA_DIR: /data
       RUST_LOG: mediarr=info,topcoat=info,sqlx=warn
     volumes:
       - ./config:/config:ro
-      - ./data:/data
+      - ./data:/data          # App data (SQLite DB & caches — recommended on SSD)
+      - /srv/media:/media     # Bulk downloads & libraries (HDD/NAS; single mount for hardlinks)
 ```
 
 5. Start Mediarr:
@@ -53,7 +57,7 @@ services:
 docker compose up -d
 ```
 
-> **Tip (Hardlinks):** Keep your downloads and media libraries on the same mounted volume (e.g. `/data/downloads` and `/data/media/{movies,tv}`) so `import_mode = "hardlink"` creates instant zero-space hardlinks instead of falling back to file copies.
+> **Tip (SSD + HDD Split & Hardlinks):** Keeping `/data` on fast SSD storage keeps SQLite responsive, while mounting downloads and media libraries under one bulk volume (`/media/downloads`, `/media/movies`, `/media/tv`) allows `import_mode = "hardlink"` to create instant zero-space hardlinks instead of falling back to file copies.
 
 ## Validating Configuration Inside Docker
 

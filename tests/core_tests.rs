@@ -3745,10 +3745,8 @@ fn config_validates_trusted_proxies_and_reports_startup_warnings() {
     );
 
     // Invalid CIDR/IP is rejected
-    let invalid_toml = include_str!("../config.example.toml").replace(
-        "trusted_proxies = []",
-        r#"trusted_proxies = ["not-an-ip"]"#,
-    );
+    let invalid_toml = include_str!("../config.example.toml")
+        .replace("trusted_proxies = []", r#"trusted_proxies = ["not-an-ip"]"#);
     let err = Config::parse_str(&invalid_toml).unwrap_err().to_string();
     assert!(
         err.contains("server.trusted_proxies"),
@@ -3814,3 +3812,115 @@ async fn serve_until_shuts_down_gracefully_and_cleans_unix_socket() {
     );
 }
 
+#[test]
+fn xdg_and_distro_path_resolution_respects_precedence() {
+    use mediarr::config::{resolve_config_path_with, resolve_data_dir_with};
+    use std::collections::{HashMap, HashSet};
+    use std::path::PathBuf;
+
+    let env_map = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    };
+
+    // 1. CLI --config wins over everything
+    let env = env_map(&[
+        ("MEDIARR_CONFIG", "/env/config.toml"),
+        ("XDG_CONFIG_HOME", "/xdg"),
+    ]);
+    assert_eq!(
+        resolve_config_path_with(
+            Some(PathBuf::from("/cli/config.toml")),
+            |k| env.get(k).cloned(),
+            |_| true
+        ),
+        PathBuf::from("/cli/config.toml")
+    );
+
+    // 2. MEDIARR_CONFIG wins when CLI flag is omitted
+    assert_eq!(
+        resolve_config_path_with(None, |k| env.get(k).cloned(), |_| true),
+        PathBuf::from("/env/config.toml")
+    );
+
+    // 3. Regular user with XDG_CONFIG_HOME
+    let xdg_env = env_map(&[
+        ("XDG_CONFIG_HOME", "/home/alice/.mycfg"),
+        ("HOME", "/home/alice"),
+    ]);
+    let files: HashSet<PathBuf> = [PathBuf::from("/home/alice/.mycfg/mediarr/config.toml")]
+        .into_iter()
+        .collect();
+    assert_eq!(
+        resolve_config_path_with(None, |k| xdg_env.get(k).cloned(), |p| files.contains(p)),
+        PathBuf::from("/home/alice/.mycfg/mediarr/config.toml")
+    );
+
+    // 4. Regular user without XDG_CONFIG_HOME falls back to $HOME/.config/mediarr/config.toml
+    let user_env = env_map(&[("HOME", "/home/alice")]);
+    assert_eq!(
+        resolve_config_path_with(None, |k| user_env.get(k).cloned(), |_| false),
+        PathBuf::from("/home/alice/.config/mediarr/config.toml")
+    );
+
+    // 5. Systemd / distro service user falls back to /etc/mediarr/config.toml (or /etc/mediarr/config)
+    let sys_env = env_map(&[("HOME", "/var/lib/mediarr")]);
+    assert_eq!(
+        resolve_config_path_with(None, |k| sys_env.get(k).cloned(), |_| false),
+        PathBuf::from("/etc/mediarr/config.toml")
+    );
+    let alt_files: HashSet<PathBuf> = [PathBuf::from("/etc/mediarr/config")].into_iter().collect();
+    assert_eq!(
+        resolve_config_path_with(None, |k| sys_env.get(k).cloned(), |p| alt_files.contains(p)),
+        PathBuf::from("/etc/mediarr/config")
+    );
+
+    // 6. Data dir precedence: MEDIARR_DATA_DIR > STATE_DIRECTORY > XDG_DATA_HOME > HOME > /var/lib/mediarr
+    let d1 = env_map(&[
+        ("MEDIARR_DATA_DIR", "/data"),
+        ("STATE_DIRECTORY", "/var/lib/mediarr"),
+        ("XDG_DATA_HOME", "/home/alice/.data"),
+    ]);
+    assert_eq!(
+        resolve_data_dir_with(|k| d1.get(k).cloned()),
+        PathBuf::from("/data")
+    );
+
+    let d2 = env_map(&[
+        ("STATE_DIRECTORY", "/var/lib/mediarr:/var/lib/other"),
+        ("XDG_DATA_HOME", "/home/alice/.data"),
+    ]);
+    assert_eq!(
+        resolve_data_dir_with(|k| d2.get(k).cloned()),
+        PathBuf::from("/var/lib/mediarr")
+    );
+
+    let d3 = env_map(&[
+        ("XDG_DATA_HOME", "/home/alice/.data"),
+        ("HOME", "/home/alice"),
+    ]);
+    assert_eq!(
+        resolve_data_dir_with(|k| d3.get(k).cloned()),
+        PathBuf::from("/home/alice/.data/mediarr")
+    );
+
+    let d4 = env_map(&[("HOME", "/home/alice")]);
+    assert_eq!(
+        resolve_data_dir_with(|k| d4.get(k).cloned()),
+        PathBuf::from("/home/alice/.local/share/mediarr")
+    );
+
+    let d5 = env_map(&[("HOME", "/var/lib/mediarr")]);
+    assert_eq!(
+        resolve_data_dir_with(|k| d5.get(k).cloned()),
+        PathBuf::from("/var/lib/mediarr")
+    );
+
+    let d6 = env_map(&[]);
+    assert_eq!(
+        resolve_data_dir_with(|k| d6.get(k).cloned()),
+        PathBuf::from("/var/lib/mediarr")
+    );
+}

@@ -270,8 +270,7 @@ fn score_one(
 
     // Audio / dub language scoring (taking TMDB original_language into account)
     if let Some(lang_pref) = ctx.language_preference {
-        let lang_outcome =
-            score_release_language(&meta.audio, ctx.original_language, lang_pref);
+        let lang_outcome = score_release_language(&meta.audio, ctx.original_language, lang_pref);
         score += lang_outcome.score_delta;
         matched_rules.extend(lang_outcome.reasons);
         language_rejected = lang_outcome.rejected;
@@ -357,8 +356,7 @@ fn score_one(
         score += seeder_bonus.min(120);
     }
 
-    let rejected =
-        seeders < config.prowlarr.min_seeders || score <= -5000 || language_rejected;
+    let rejected = seeders < config.prowlarr.min_seeders || score <= -5000 || language_rejected;
 
     ScoredRelease {
         release,

@@ -279,7 +279,11 @@ pub async fn notify_media_available(state: &AppState, dl: &Download, summary: &I
         }
         match state
             .jellyfin
-            .notify_imported(&state.config.media, &dl.media_type, &summary.destination_paths)
+            .notify_imported(
+                &state.config.media,
+                &dl.media_type,
+                &summary.destination_paths,
+            )
             .await
         {
             Ok(()) => {

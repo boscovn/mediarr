@@ -9,6 +9,8 @@ Type=simple
 User=mediarr
 Group=mediarr
 WorkingDirectory=/var/lib/mediarr
+ConfigurationDirectory=mediarr
+ConfigurationDirectoryMode=0750
 StateDirectory=mediarr
 StateDirectoryMode=0750
 RuntimeDirectory=mediarr
@@ -16,8 +18,8 @@ RuntimeDirectoryMode=0750
 UMask=0027
 
 Environment=RUST_LOG=mediarr=info,topcoat=info,sqlx=warn
-ExecStartPre=/usr/local/bin/mediarr --check-config --config /etc/mediarr/config.toml
-ExecStart=/usr/local/bin/mediarr --config /etc/mediarr/config.toml
+ExecStartPre=/usr/local/bin/mediarr --check-config
+ExecStart=/usr/local/bin/mediarr
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=30s

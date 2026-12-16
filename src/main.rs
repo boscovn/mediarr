@@ -93,7 +93,7 @@ fn print_help() {
            healthcheck              Probe the running server's /healthz endpoint and exit 0/1\n\
          \n\
          OPTIONS:\n\
-           -c, --config <PATH>      Path to config.toml (overrides MEDIARR_CONFIG)\n\
+           -c, --config <PATH>      Path to config.toml (overrides MEDIARR_CONFIG, XDG, and /etc/mediarr/config.toml)\n\
                --assets-dir <DIR>   Path to bundled Topcoat assets (overrides MEDIARR_ASSETS_DIR)\n\
                --check-config       Validate configuration, print warnings, and exit\n\
            -V, --version            Print version and exit\n\
@@ -102,9 +102,7 @@ fn print_help() {
 }
 
 fn resolve_config_path(cli_path: Option<PathBuf>) -> PathBuf {
-    cli_path
-        .or_else(|| std::env::var("MEDIARR_CONFIG").ok().map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("config.toml"))
+    mediarr::config::resolve_config_path(cli_path)
 }
 
 fn load_assets(cli_assets_dir: Option<&Path>) -> Option<AssetBundle> {
@@ -187,11 +185,10 @@ async fn run_healthcheck(config: &Config) -> anyhow::Result<()> {
         .context("failed to build healthcheck HTTP client")?;
 
     let url = endpoint.url_for_path("/healthz");
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .with_context(|| format!("healthcheck request to {} failed", endpoint.display_target))?;
+    let resp =
+        client.get(&url).send().await.with_context(|| {
+            format!("healthcheck request to {} failed", endpoint.display_target)
+        })?;
 
     if !resp.status().is_success() {
         bail!(

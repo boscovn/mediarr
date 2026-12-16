@@ -9,7 +9,7 @@ COMMANDS:
   healthcheck              Probe the running server's /healthz endpoint and exit 0/1
 
 OPTIONS:
-  -c, --config <PATH>      Path to config.toml (overrides MEDIARR_CONFIG)
+  -c, --config <PATH>      Path to config.toml (overrides MEDIARR_CONFIG, XDG, and /etc/mediarr/config.toml)
       --assets-dir <DIR>   Path to bundled Topcoat assets (overrides MEDIARR_ASSETS_DIR)
       --check-config       Validate configuration, print warnings, and exit
   -V, --version            Print version and exit

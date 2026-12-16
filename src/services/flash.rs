@@ -107,7 +107,9 @@ impl FlashText {
             Self::AuthInvalidUsername => t!(auth_err_invalid_username).resolve(cx).into_owned(),
             Self::AuthPasswordTooShort => t!(auth_err_password_too_short).resolve(cx).into_owned(),
             Self::AuthLocalRegDisabled => t!(auth_err_local_reg_disabled).resolve(cx).into_owned(),
-            Self::AuthPublicRegDisabled => t!(auth_err_public_reg_disabled).resolve(cx).into_owned(),
+            Self::AuthPublicRegDisabled => {
+                t!(auth_err_public_reg_disabled).resolve(cx).into_owned()
+            }
             Self::AuthAlreadyRegistered => t!(auth_err_already_registered).resolve(cx).into_owned(),
             Self::OidcDisabled => t!(oidc_err_disabled).resolve(cx).into_owned(),
             Self::OidcInvalidCallback => t!(oidc_err_invalid_callback).resolve(cx).into_owned(),
@@ -154,9 +156,9 @@ impl FlashText {
                     .into_owned()
             }
             Self::AdminUserUpdated => t!(admin_users_updated).resolve(cx).into_owned(),
-            Self::AdminCannotDeleteSelf => t!(admin_users_cannot_delete_self)
-                .resolve(cx)
-                .into_owned(),
+            Self::AdminCannotDeleteSelf => {
+                t!(admin_users_cannot_delete_self).resolve(cx).into_owned()
+            }
             Self::AdminUserDeleted => t!(admin_users_deleted).resolve(cx).into_owned(),
             Self::AdminNtfyTestSent => t!(admin_status_ntfy_test_sent).resolve(cx).into_owned(),
             Self::AdminJellyfinRefreshed => {

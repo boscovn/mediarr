@@ -250,10 +250,7 @@ pub async fn retry_import(cx: &Cx, Form(form): Form<DownloadIdForm>) -> Result<S
         Err(err) => {
             let reason = err.to_string();
             notifications::notify_download_failed(state, &dl, &reason).await;
-            set_flash(
-                cx,
-                FlashMessage::error(FlashText::Raw { message: reason }),
-            );
+            set_flash(cx, FlashMessage::error(FlashText::Raw { message: reason }));
             Ok(see_other(base))
         }
     }

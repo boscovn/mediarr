@@ -1,9 +1,18 @@
 # Configuration Reference
 
-Mediarr reads its configuration from `--config <PATH>`, the `MEDIARR_CONFIG` environment variable, or `./config.toml`. Validate your file at any time with:
+Mediarr resolves its configuration file in order:
+
+1. `--config <PATH>` CLI flag
+2. `MEDIARR_CONFIG` environment variable
+3. `./config.toml` (when present in the current working directory, convenient for local development)
+4. XDG user config: `$XDG_CONFIG_HOME/mediarr/config.toml` (or `~/.config/mediarr/config.toml` for regular users)
+5. Systemd / distro default: `$CONFIGURATION_DIRECTORY/{config.toml,config}`, `/etc/mediarr/config.toml`, or `/etc/mediarr/config`
+6. `$XDG_CONFIG_DIRS` (`<dir>/mediarr/config.toml`, default `/etc/xdg/mediarr/config.toml`)
+
+Validate your file at any time with:
 
 ```bash
-mediarr --check-config --config /path/to/config.toml
+mediarr --check-config
 ```
 
 ## `[server]`
@@ -19,17 +28,22 @@ mediarr --check-config --config /path/to/config.toml
 
 ## `[database]`
 
+App data (the SQLite database and caches) defaults to `<data_dir>`, which resolves in order:
+`MEDIARR_DATA_DIR` → systemd `STATE_DIRECTORY` (`/var/lib/mediarr`) → `$XDG_DATA_HOME/mediarr` → `~/.local/share/mediarr` (regular users) → `/var/lib/mediarr` (system services).
+
 | Key | Default | Description |
 | --- | --- | --- |
-| `path` | `"./data/mediarr.db"` | Path to the SQLite database file (parent directories are created automatically; WAL mode enabled). |
+| `path` | `<data_dir>/mediarr.db` | Path to the SQLite database file (parent directories are created automatically; WAL mode enabled). Recommended on fast SSD storage. |
 
 ## `[media]`
 
+Bulk media libraries and downloads can live under `<data_dir>` by default, or be pointed to a separate bulk drive/HDD/NAS (keep downloads and libraries on the same filesystem so `hardlink` works without copying).
+
 | Key | Default | Description |
 | --- | --- | --- |
-| `movie_directory` | `"./data/media/movies"` | Destination root for imported movies. |
-| `tv_directory` | `"./data/media/tv"` | Destination root for imported TV shows. |
-| `download_directory` | `"./data/downloads"` | Local path where completed downloads are read from. |
+| `movie_directory` | `<data_dir>/media/movies` | Destination root for imported movies. |
+| `tv_directory` | `<data_dir>/media/tv` | Destination root for imported TV shows. |
+| `download_directory` | `<data_dir>/downloads` | Local path where completed downloads are read from. |
 | `import_mode` | `"hardlink"` | `"hardlink"` (falls back to copy across filesystems), `"copy"`, or `"move"`. |
 | `remote_download_prefix` | _unset_ | Optional qBittorrent path prefix to remap (must be paired with `local_download_prefix`). |
 | `local_download_prefix` | _unset_ | Local filesystem prefix corresponding to `remote_download_prefix`. |

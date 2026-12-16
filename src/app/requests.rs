@@ -67,8 +67,14 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         ("all", t!(media_all).resolve(cx).into_owned()),
         ("pending", t!(media_pending).resolve(cx).into_owned()),
         ("approved", t!(status_approved).resolve(cx).into_owned()),
-        ("downloading", t!(status_downloading).resolve(cx).into_owned()),
-        ("partially_available", t!(status_partial).resolve(cx).into_owned()),
+        (
+            "downloading",
+            t!(status_downloading).resolve(cx).into_owned(),
+        ),
+        (
+            "partially_available",
+            t!(status_partial).resolve(cx).into_owned(),
+        ),
         ("available", t!(status_available).resolve(cx).into_owned()),
         ("declined", t!(status_declined).resolve(cx).into_owned()),
     ];

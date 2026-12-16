@@ -38,9 +38,12 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     }
 
     let user_count = users::count_users(&state.db).await.unwrap_or(0);
-    let show_register = local_enabled && (user_count == 0 || state.config.auth.registration_enabled);
+    let show_register =
+        local_enabled && (user_count == 0 || state.config.auth.registration_enabled);
     let first_time_msg = t!(login_first_time).resolve(cx).into_owned();
-    let continue_oidc = t!(login_continue_with, provider: oidc_name.as_str()).resolve(cx).into_owned();
+    let continue_oidc = t!(login_continue_with, provider: oidc_name.as_str())
+        .resolve(cx)
+        .into_owned();
 
     Ok(view! {
         <div class="flex min-h-screen items-center justify-center bg-zinc-950 px-4 py-12">

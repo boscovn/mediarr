@@ -29,17 +29,19 @@ Mediarr automatically discovers bundled assets from:
 
 ## Creating the Service User & Starting Systemd
 
+For system deployments, Mediarr defaults to `/etc/mediarr/config.toml` (or `/etc/mediarr/config`) for configuration and `/var/lib/mediarr/` for app data (SQLite DB and caches). Regular interactive user sessions follow the XDG Base Directory Specification (`$XDG_CONFIG_HOME/mediarr/config.toml` and `$XDG_DATA_HOME/mediarr/`).
+
 ```bash
 sudo useradd --system --home-dir /var/lib/mediarr --shell /usr/sbin/nologin mediarr
 sudo chown -R root:mediarr /etc/mediarr
 sudo chmod 0640 /etc/mediarr/config.toml
 
-# Edit /etc/mediarr/config.toml and verify it:
-sudo -u mediarr /usr/local/bin/mediarr --check-config --config /etc/mediarr/config.toml
+# Edit /etc/mediarr/config.toml (point [media] to your bulk storage drive, e.g. /srv/media) and verify it:
+sudo -u mediarr /usr/local/bin/mediarr --check-config
 
 sudo systemctl daemon-reload
 sudo systemctl enable --now mediarr
 sudo systemctl status mediarr
 ```
 
-Adjust `ReadWritePaths=` in `/etc/systemd/system/mediarr.service` so the `mediarr` user can write to your configured `movie_directory`, `tv_directory`, and `download_directory`.
+Adjust `ReadWritePaths=` in `/etc/systemd/system/mediarr.service` so the `mediarr` user can write to `/var/lib/mediarr` (app data) and your configured bulk `movie_directory`, `tv_directory`, and `download_directory`.

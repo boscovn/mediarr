@@ -17,7 +17,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  TAILWIND_VERSION: v4.2.0
 
 jobs:
   build-binaries:
@@ -30,12 +29,10 @@ jobs:
             target: x86_64-unknown-linux-musl
             cc_env: CC_x86_64_unknown_linux_musl
             docker_arch: amd64
-            tw_arch: x64
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             cc_env: CC_aarch64_unknown_linux_musl
             docker_arch: arm64
-            tw_arch: arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -52,14 +49,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
-
-      - name: Install Tailwind CSS v4 CLI
-        run: |
-          curl -fsSL \
-            "https://github.com/tailwindlabs/tailwindcss/releases/download/${TAILWIND_VERSION}/tailwindcss-linux-${{ matrix.tw_arch }}" \
-            -o /usr/local/bin/tailwindcss
-          chmod +x /usr/local/bin/tailwindcss
-          echo "TAILWIND_CLI=/usr/local/bin/tailwindcss" >> "$GITHUB_ENV"
 
       - name: Resolve release tag
         id: meta

@@ -323,8 +323,7 @@ impl TmdbClient {
     }
 
     pub async fn trending_movies(&self) -> anyhow::Result<Vec<MediaSummary>> {
-        let resp: PagedResponse<RawMultiItem> =
-            self.get_json("/trending/movie/week", &[]).await?;
+        let resp: PagedResponse<RawMultiItem> = self.get_json("/trending/movie/week", &[]).await?;
         Ok(resp
             .results
             .into_iter()

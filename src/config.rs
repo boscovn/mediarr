@@ -5,10 +5,14 @@ use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub const SYSTEM_CONFIG_PATH: &str = "/etc/mediarr/config.toml";
+pub const SYSTEM_CONFIG_ALT_PATH: &str = "/etc/mediarr/config";
+pub const SYSTEM_DATA_DIR: &str = "/var/lib/mediarr";
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error(
-        "configuration file not found at {path}. Copy config.example.toml to {path} or set MEDIARR_CONFIG."
+        "configuration file not found at {path}. Place config.toml in $XDG_CONFIG_HOME/mediarr/config.toml, /etc/mediarr/config.toml, or ./config.toml, or pass --config / set MEDIARR_CONFIG."
     )]
     NotFound { path: PathBuf },
     #[error("failed to read configuration file {path}: {source}")]
@@ -507,11 +511,10 @@ impl Default for NtfyEventsConfig {
 }
 
 impl Config {
-    /// Loads config from `MEDIARR_CONFIG` env var or `./config.toml`.
+    /// Loads config using standard path resolution:
+    /// `MEDIARR_CONFIG`, `./config.toml` (if present), XDG config dirs, or `/etc/mediarr/config.toml`.
     pub fn load_default() -> Result<Self, ConfigError> {
-        let path = std::env::var("MEDIARR_CONFIG")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("config.toml"));
+        let path = resolve_config_path(None);
         Self::load_from_path(&path)
     }
 
@@ -772,6 +775,161 @@ impl Config {
     }
 }
 
+fn is_regular_user_home(home: &str) -> bool {
+    let trimmed = home.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    !matches!(
+        trimmed,
+        "/" | "/root" | "/nonexistent" | "/var/empty" | "/var/lib/mediarr"
+    ) && !trimmed.starts_with("/var/lib/")
+        && !trimmed.starts_with("/run/")
+}
+
+fn first_colon_entry(raw: &str) -> Option<&str> {
+    raw.split(':').map(str::trim).find(|s| !s.is_empty())
+}
+
+/// Resolves the default application data directory (SQLite DB and caches).
+///
+/// Precedence:
+/// 1. `MEDIARR_DATA_DIR`
+/// 2. `STATE_DIRECTORY` (systemd `StateDirectory=mediarr` -> `/var/lib/mediarr`)
+/// 3. `XDG_DATA_HOME/mediarr`
+/// 4. `$HOME/.local/share/mediarr` (for regular interactive user accounts)
+/// 5. `/var/lib/mediarr` (distro system service default)
+pub fn default_data_dir() -> PathBuf {
+    resolve_data_dir_with(|key| std::env::var(key).ok())
+}
+
+/// Resolves the application cache directory inside the data directory.
+pub fn default_cache_dir() -> PathBuf {
+    default_data_dir().join("cache")
+}
+
+pub fn resolve_data_dir_with<F>(get_env: F) -> PathBuf
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if let Some(dir) = get_env("MEDIARR_DATA_DIR")
+        && !dir.trim().is_empty()
+    {
+        return PathBuf::from(dir.trim());
+    }
+    if let Some(state_dir) = get_env("STATE_DIRECTORY")
+        && let Some(first) = first_colon_entry(&state_dir)
+    {
+        return PathBuf::from(first);
+    }
+    if let Some(xdg_data) = get_env("XDG_DATA_HOME")
+        && !xdg_data.trim().is_empty()
+    {
+        return PathBuf::from(xdg_data.trim()).join("mediarr");
+    }
+    if let Some(home) = get_env("HOME")
+        && is_regular_user_home(&home)
+    {
+        return PathBuf::from(home.trim())
+            .join(".local")
+            .join("share")
+            .join("mediarr");
+    }
+    PathBuf::from(SYSTEM_DATA_DIR)
+}
+
+/// Resolves the configuration file path.
+///
+/// Precedence:
+/// 1. Explicit CLI `--config` path
+/// 2. `MEDIARR_CONFIG` environment variable
+/// 3. First existing file among:
+///    - `./config.toml` (local development checkout)
+///    - `$XDG_CONFIG_HOME/mediarr/config.toml` (or `$HOME/.config/mediarr/config.toml` for regular users)
+///    - `$CONFIGURATION_DIRECTORY/{config.toml,config}` (systemd `ConfigurationDirectory=mediarr`)
+///    - `/etc/mediarr/config.toml` and `/etc/mediarr/config`
+///    - `$XDG_CONFIG_DIRS` entries (`<dir>/mediarr/config.toml`, default `/etc/xdg`)
+/// 4. Primary expected path for the current environment when none exist yet.
+pub fn resolve_config_path(cli_path: Option<PathBuf>) -> PathBuf {
+    resolve_config_path_with(cli_path, |key| std::env::var(key).ok(), Path::is_file)
+}
+
+pub fn resolve_config_path_with<F, E>(cli_path: Option<PathBuf>, get_env: F, is_file: E) -> PathBuf
+where
+    F: Fn(&str) -> Option<String>,
+    E: Fn(&Path) -> bool,
+{
+    if let Some(path) = cli_path {
+        return path;
+    }
+    if let Some(env_path) = get_env("MEDIARR_CONFIG")
+        && !env_path.trim().is_empty()
+    {
+        return PathBuf::from(env_path.trim());
+    }
+
+    let mut candidates = Vec::new();
+    candidates.push(PathBuf::from("config.toml"));
+
+    let xdg_user_config = if let Some(xdg_cfg) = get_env("XDG_CONFIG_HOME")
+        && !xdg_cfg.trim().is_empty()
+    {
+        Some(
+            PathBuf::from(xdg_cfg.trim())
+                .join("mediarr")
+                .join("config.toml"),
+        )
+    } else if let Some(home) = get_env("HOME")
+        && is_regular_user_home(&home)
+    {
+        Some(
+            PathBuf::from(home.trim())
+                .join(".config")
+                .join("mediarr")
+                .join("config.toml"),
+        )
+    } else {
+        None
+    };
+
+    if let Some(path) = &xdg_user_config {
+        candidates.push(path.clone());
+    }
+
+    let systemd_cfg_dir = get_env("CONFIGURATION_DIRECTORY")
+        .and_then(|raw| first_colon_entry(&raw).map(PathBuf::from));
+    if let Some(dir) = &systemd_cfg_dir {
+        candidates.push(dir.join("config.toml"));
+        candidates.push(dir.join("config"));
+    }
+
+    candidates.push(PathBuf::from(SYSTEM_CONFIG_PATH));
+    candidates.push(PathBuf::from(SYSTEM_CONFIG_ALT_PATH));
+
+    let xdg_config_dirs = get_env("XDG_CONFIG_DIRS")
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "/etc/xdg".to_string());
+    for dir in xdg_config_dirs
+        .split(':')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        candidates.push(PathBuf::from(dir).join("mediarr").join("config.toml"));
+    }
+
+    if let Some(found) = candidates.into_iter().find(|p| is_file(p)) {
+        return found;
+    }
+
+    if let Some(path) = xdg_user_config {
+        return path;
+    }
+    if let Some(dir) = systemd_cfg_dir {
+        return dir.join("config.toml");
+    }
+    PathBuf::from(SYSTEM_CONFIG_PATH)
+}
+
 fn default_host() -> String {
     "127.0.0.1".to_string()
 }
@@ -782,16 +940,16 @@ fn default_base_url() -> String {
     "http://localhost:3000".to_string()
 }
 fn default_db_path() -> PathBuf {
-    PathBuf::from("./data/mediarr.db")
+    default_data_dir().join("mediarr.db")
 }
 fn default_movie_dir() -> PathBuf {
-    PathBuf::from("./data/media/movies")
+    default_data_dir().join("media").join("movies")
 }
 fn default_tv_dir() -> PathBuf {
-    PathBuf::from("./data/media/tv")
+    default_data_dir().join("media").join("tv")
 }
 fn default_download_dir() -> PathBuf {
-    PathBuf::from("./data/downloads")
+    default_data_dir().join("downloads")
 }
 fn default_import_mode() -> ImportMode {
     ImportMode::Hardlink

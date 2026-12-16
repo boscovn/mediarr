@@ -69,10 +69,7 @@ fn parse_tri_bool(val: &str) -> Option<bool> {
 }
 
 #[memoize(as_ref)]
-async fn load_movie_details(
-    cx: &Cx,
-    id: i64,
-) -> std::result::Result<MovieDetails, (String, bool)> {
+async fn load_movie_details(cx: &Cx, id: i64) -> std::result::Result<MovieDetails, (String, bool)> {
     let state: &AppState = context(cx);
     state
         .tmdb
@@ -337,10 +334,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 }
 
 #[route(POST "./language")]
-pub async fn update_language(
-    cx: &Cx,
-    Form(form): Form<LanguageOverrideForm>,
-) -> Result<SeeOther> {
+pub async fn update_language(cx: &Cx, Form(form): Form<LanguageOverrideForm>) -> Result<SeeOther> {
     let _admin = require_admin(cx).await?;
     let id = *tmdb_id(cx)?;
     let state: &AppState = context(cx);
@@ -379,7 +373,10 @@ pub async fn update_language(
     };
 
     let (override_cfg, flash_text) = if form.mode == "reset" {
-        (MediaLanguageOverride::default(), FlashText::LangOverrideReset)
+        (
+            MediaLanguageOverride::default(),
+            FlashText::LangOverrideReset,
+        )
     } else {
         let raw_langs = vec![form.lang_1, form.lang_2, form.lang_3];
         let normalized = normalize_language_list(&raw_langs);

@@ -158,8 +158,7 @@ pub async fn language_override_panel(
     let ui_locale = active_locale_code(cx);
     let norm_orig = original_language.and_then(normalize_language_code);
     let is_custom = !current_override.is_empty();
-    let effective_summary =
-        format_preference_summary(effective, norm_orig.as_deref(), &ui_locale);
+    let effective_summary = format_preference_summary(effective, norm_orig.as_deref(), &ui_locale);
 
     let selected_pref = current_override
         .preferred

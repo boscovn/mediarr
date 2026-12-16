@@ -48,7 +48,8 @@ Full deployment, configuration, and operations guides live in the [mdBook docume
 ### CLI & Healthcheck
 
 ```bash
-mediarr --config /etc/mediarr/config.toml   # start server (or set MEDIARR_CONFIG)
+mediarr                                     # auto-discovers ./config.toml, XDG, or /etc/mediarr/config.toml
+mediarr --config /etc/mediarr/config.toml   # explicit config path (or set MEDIARR_CONFIG)
 mediarr --check-config                      # validate config.toml and print warnings
 mediarr healthcheck                         # probe GET /healthz (TCP or UDS) and exit 0/1
 mediarr --version                           # print version

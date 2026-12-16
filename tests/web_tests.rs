@@ -353,12 +353,7 @@ async fn oidc_authelia_lldap_group_mapping_and_auto_redirect_work_end_to_end() {
         .unwrap();
     assert_eq!(replay.status(), StatusCode::SEE_OTHER);
     assert_eq!(
-        replay
-            .headers()
-            .get("location")
-            .unwrap()
-            .to_str()
-            .unwrap(),
+        replay.headers().get("location").unwrap().to_str().unwrap(),
         "/login"
     );
     assert!(
@@ -1456,8 +1451,10 @@ async fn healthz_security_headers_and_styled_403_page_work() {
     );
     let body = forbidden_resp.text().await.unwrap();
     assert!(body.contains("HTTP 403"), "expected HTTP 403 badge");
-    assert!(body.contains("Access Denied"), "expected English 403 heading");
+    assert!(
+        body.contains("Access Denied"),
+        "expected English 403 heading"
+    );
 
     server_handle.abort();
 }
-
