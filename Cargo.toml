@@ -37,7 +37,7 @@ unsafe_code = "forbid"
 [dependencies]
 anyhow = "1"
 argon2 = "0.6"
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 getrandom = "0.4"
 hex = "0.4"
