@@ -34,6 +34,9 @@
       };
     };
   };
+  git-hooks.hooks = {
+    treefmt.enable = true;
+  };
 
   languages.rust = {
     enable = true;
