@@ -2,6 +2,7 @@
 /target/
 /assets/
 /docs/book/
+/book-out/
 **/*.rs.bk
 *.pdb
 

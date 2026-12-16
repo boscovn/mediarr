@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -6,11 +6,13 @@ use std::sync::LazyLock;
 use anyhow::{Context, bail};
 use regex::Regex;
 use sqlx::SqlitePool;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::config::{ImportMode, MediaConfig};
 use crate::db::downloads::{self, Download};
+use crate::db::media::{UpsertEpisode, UpsertMovie, UpsertSeason, UpsertTvShow};
 use crate::db::{media, requests};
+use crate::integrations::tmdb::{MediaSummary, TmdbClient};
 
 const VIDEO_EXTENSIONS: &[&str] = &["mkv", "mp4", "avi", "m4v", "mov", "ts", "webm"];
 const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub"];
@@ -21,6 +23,20 @@ static RE_SE_EP: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RE_ALT_SE_EP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[\s._\-\[\(])(\d{1,2})x(\d{1,3})(?:$|[\s._\-\]\)])").unwrap()
+});
+static RE_TMDB_TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)[\[\{]\s*tmdb(?:id)?\s*[-=:]\s*(\d+)\s*[\]\}]").unwrap());
+static RE_BRACKET_TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\[\{][^\]\}]*[\]\}]").unwrap());
+static RE_TRAILING_YEAR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\s*\(((?:19|20)\d{2})\)\s*$").unwrap());
+static RE_SEASON_DIR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:season[\s._\-]*|s)(\d{1,3})$").unwrap());
+static RE_EP_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:^|[\s._\-\[\(])(?:ep(?:isode)?|cap[ií]tulo)\.?\s*(\d{1,3})(?:$|[\s._\-\]\)])",
+    )
+    .unwrap()
 });
 
 #[derive(Debug, Clone, Default)]
@@ -282,72 +298,609 @@ async fn import_tv(
     Ok(summary)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedMediaName {
+    pub title: String,
+    pub year: Option<i32>,
+    pub tmdb_id: Option<i64>,
+}
+
+/// Extracts a clean title, optional release year, and optional `[tmdbid-123]` / `{tmdb-123}` tag
+/// from a library folder name or file stem.
+pub fn parse_media_folder_name(raw: &str) -> ParsedMediaName {
+    let tmdb_id = RE_TMDB_TAG
+        .captures(raw)
+        .and_then(|c| c[1].parse::<i64>().ok());
+
+    let without_tags = RE_BRACKET_TAG.replace_all(raw, " ");
+    let trimmed = without_tags.trim();
+
+    let (title_part, year) = if let Some(caps) = RE_TRAILING_YEAR.captures(trimmed) {
+        let year = caps[1].parse::<i32>().ok();
+        let stripped = RE_TRAILING_YEAR.replace(trimmed, "");
+        (stripped.into_owned(), year)
+    } else {
+        (trimmed.to_string(), None)
+    };
+
+    let title = title_part
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|c: char| matches!(c, '-' | '_' | '.'))
+        .trim()
+        .to_string();
+
+    ParsedMediaName {
+        title,
+        year,
+        tmdb_id,
+    }
+}
+
+fn normalize_title(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = true;
+    for ch in s.chars() {
+        if ch.is_alphanumeric() {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim_end().to_string()
+}
+
+fn years_compatible(a: Option<i32>, b: Option<i32>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => (x - y).abs() <= 1,
+        _ => true,
+    }
+}
+
+fn pick_tmdb_candidate<'a>(
+    parsed: &ParsedMediaName,
+    results: &'a [MediaSummary],
+) -> Option<&'a MediaSummary> {
+    let norm_query = normalize_title(&parsed.title);
+    if norm_query.is_empty() {
+        return None;
+    }
+    let query_tokens: BTreeSet<&str> = norm_query.split_whitespace().collect();
+
+    let mut best: Option<(i32, usize, &'a MediaSummary)> = None;
+    for (idx, cand) in results.iter().enumerate() {
+        let norm_cand = normalize_title(&cand.title);
+        if norm_cand.is_empty() {
+            continue;
+        }
+
+        let mut score: i32 = 0;
+
+        if norm_cand == norm_query {
+            score += 120;
+        } else if norm_cand.starts_with(&norm_query) || norm_query.starts_with(&norm_cand) {
+            score += 65;
+        } else {
+            let cand_tokens: BTreeSet<&str> = norm_cand.split_whitespace().collect();
+            let shared = query_tokens.intersection(&cand_tokens).count();
+            let total = query_tokens.union(&cand_tokens).count().max(1);
+            let overlap = ((shared * 50) / total) as i32;
+            if shared > 0 {
+                score += overlap;
+            }
+        }
+
+        if let (Some(q_year), Some(c_year)) = (parsed.year, cand.year) {
+            let diff = (q_year - c_year).abs();
+            if diff == 0 {
+                score += 100;
+            } else if diff == 1 {
+                score += 50;
+            } else if norm_cand != norm_query {
+                score -= 100;
+            } else {
+                score -= 30;
+            }
+        }
+
+        if score < 30 {
+            continue;
+        }
+
+        match best {
+            Some((best_score, _, _)) if score <= best_score => {}
+            _ => best = Some((score, idx, cand)),
+        }
+    }
+
+    best.map(|(_, _, cand)| cand)
+}
+
+fn parse_tv_episode_from_path(video: &Path, show_dir: &Path) -> Option<(i32, i32)> {
+    let fname = video
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if let Some(se) = parse_season_episode(fname) {
+        return Some(se);
+    }
+
+    let mut folder_season: Option<i32> = None;
+    let mut cur = video.parent();
+    while let Some(dir) = cur {
+        if dir == show_dir {
+            break;
+        }
+        if let Some(name) = dir.file_name().and_then(|n| n.to_str())
+            && let Some(caps) = RE_SEASON_DIR.captures(name.trim())
+            && let Ok(s) = caps[1].parse::<i32>()
+        {
+            folder_season = Some(s);
+            break;
+        }
+        cur = dir.parent();
+    }
+
+    if let Some(caps) = RE_EP_ONLY.captures(fname)
+        && let Ok(ep) = caps[1].parse::<i32>()
+    {
+        return Some((folder_season.unwrap_or(1), ep));
+    }
+
+    None
+}
+
+fn is_hidden_entry(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with('.'))
+}
+
 /// Scans configured Movie & TV directories to reconcile already-owned files with tracked DB records.
 pub async fn scan_libraries(
     pool: &SqlitePool,
     config: &MediaConfig,
 ) -> anyhow::Result<LibraryScanSummary> {
+    scan_libraries_with_tmdb(pool, config, None).await
+}
+
+/// Scans configured Movie & TV directories, reconciling tracked DB records and discovering
+/// untracked media on disk (using TMDB when configured to populate metadata).
+pub async fn scan_libraries_with_tmdb(
+    pool: &SqlitePool,
+    config: &MediaConfig,
+    tmdb: Option<&TmdbClient>,
+) -> anyhow::Result<LibraryScanSummary> {
     let mut summary = LibraryScanSummary::default();
+    let tmdb_active = tmdb.filter(|client| client.is_configured());
 
     // Scan movies
     if config.movie_directory.exists() {
-        let movies = media::list_movies(pool, None).await?;
-        for movie in movies {
-            if movie.status == "available" {
+        let mut existing_movies = media::list_movies(pool, None).await?;
+        let mut entries: Vec<PathBuf> = fs::read_dir(&config.movie_directory)
+            .with_context(|| {
+                format!(
+                    "failed to read movie directory {}",
+                    config.movie_directory.display()
+                )
+            })?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| !is_hidden_entry(p))
+            .collect();
+        entries.sort();
+
+        for entry_path in entries {
+            let main_video = if entry_path.is_dir() {
+                let Ok(videos) = collect_video_files(&entry_path, 0) else {
+                    continue;
+                };
+                videos
+                    .into_iter()
+                    .max_by_key(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+            } else if entry_path.is_file() && is_valid_video(&entry_path, 0) {
+                Some(entry_path.clone())
+            } else {
+                None
+            };
+
+            let Some(main_video) = main_video else {
+                continue;
+            };
+
+            let raw_name = if entry_path.is_dir() {
+                entry_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default()
+            } else {
+                entry_path
+                    .file_stem()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default()
+            };
+            let parsed = parse_media_folder_name(raw_name);
+            if parsed.title.is_empty() && parsed.tmdb_id.is_none() {
                 continue;
             }
-            let expected_folder = match movie.year {
-                Some(y) => format!("{} ({y})", sanitize_filename(&movie.title)),
-                None => sanitize_filename(&movie.title),
+
+            let norm_folder = normalize_title(&parsed.title);
+            let existing_idx = if let Some(tid) = parsed.tmdb_id {
+                existing_movies.iter().position(|m| m.tmdb_id == tid)
+            } else {
+                existing_movies.iter().position(|m| {
+                    normalize_title(&m.title) == norm_folder
+                        && years_compatible(parsed.year, m.year)
+                })
             };
-            let dir = config.movie_directory.join(&expected_folder);
-            if dir.exists()
-                && let Ok(videos) = collect_video_files(&dir, 0)
-                && let Some(first) = videos.first()
-            {
-                let path_str = first.to_string_lossy().to_string();
+
+            let movie = if let Some(idx) = existing_idx {
+                existing_movies[idx].clone()
+            } else if let Some(client) = tmdb_active {
+                let resolved_id = if let Some(tid) = parsed.tmdb_id {
+                    Some(tid)
+                } else {
+                    let mut results = match client.search_movies(&parsed.title, parsed.year).await {
+                        Ok(r) => r,
+                        Err(err) => {
+                            warn!(folder = %raw_name, error = %err, "TMDB movie search failed during library scan");
+                            continue;
+                        }
+                    };
+                    if results.is_empty() && parsed.year.is_some() {
+                        results = client
+                            .search_movies(&parsed.title, None)
+                            .await
+                            .unwrap_or_default();
+                    }
+                    pick_tmdb_candidate(&parsed, &results).map(|c| c.tmdb_id)
+                };
+
+                let Some(tmdb_id) = resolved_id else {
+                    debug!(folder = %raw_name, "could not match movie folder on TMDB");
+                    continue;
+                };
+
+                if let Some(existing) = existing_movies.iter().find(|m| m.tmdb_id == tmdb_id) {
+                    existing.clone()
+                } else {
+                    let details = match client.movie_details(tmdb_id).await {
+                        Ok(d) => d,
+                        Err(err) => {
+                            warn!(folder = %raw_name, tmdb_id, error = %err, "failed to fetch TMDB movie details during library scan");
+                            continue;
+                        }
+                    };
+                    let upserted = media::upsert_movie(
+                        pool,
+                        &UpsertMovie {
+                            tmdb_id: details.id,
+                            imdb_id: details.imdb_id(),
+                            title: details.title.clone(),
+                            original_title: details.original_title.clone(),
+                            original_language: details.original_language.clone(),
+                            overview: details.overview.clone(),
+                            release_date: details.release_date.clone(),
+                            year: details.year(),
+                            poster_path: details.poster_path.clone(),
+                            backdrop_path: details.backdrop_path.clone(),
+                            runtime_minutes: details.runtime,
+                        },
+                    )
+                    .await?;
+                    existing_movies.push(upserted.clone());
+                    upserted
+                }
+            } else {
+                continue;
+            };
+
+            let path_str = main_video.to_string_lossy().to_string();
+            let was_available = movie.status == "available";
+            if !was_available || movie.file_path.as_deref() != Some(path_str.as_str()) {
                 media::update_movie_status(pool, movie.id, "available", Some(&path_str)).await?;
                 requests::sync_movie_requests_status(pool, movie.id, "available").await?;
-                summary.movies_matched += 1;
+                if let Some(entry) = existing_movies.iter_mut().find(|m| m.id == movie.id) {
+                    entry.status = "available".to_string();
+                    entry.file_path = Some(path_str);
+                }
+                if !was_available {
+                    summary.movies_matched += 1;
+                }
             }
         }
     }
 
     // Scan TV shows
     if config.tv_directory.exists() {
-        let shows = media::list_tv_shows(pool, None).await?;
-        for show in shows {
-            let expected_folder = match show.year {
-                Some(y) => format!("{} ({y})", sanitize_filename(&show.title)),
-                None => sanitize_filename(&show.title),
-            };
-            let show_dir = config.tv_directory.join(&expected_folder);
-            if !show_dir.exists() {
-                continue;
-            }
+        let mut existing_shows = media::list_tv_shows(pool, None).await?;
+        let mut entries: Vec<PathBuf> = fs::read_dir(&config.tv_directory)
+            .with_context(|| {
+                format!(
+                    "failed to read TV directory {}",
+                    config.tv_directory.display()
+                )
+            })?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && !is_hidden_entry(p))
+            .collect();
+        entries.sort();
+
+        for show_dir in entries {
             let Ok(videos) = collect_video_files(&show_dir, 0) else {
                 continue;
             };
-            let mut matched_any = false;
+            if videos.is_empty() {
+                continue;
+            }
+
+            let mut discovered_eps: Vec<(i32, i32, PathBuf)> = Vec::new();
+            let mut discovered_seasons: BTreeSet<i32> = BTreeSet::new();
             for video in videos {
-                let fname = video
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default();
-                if let Some((s, e)) = parse_season_episode(fname) {
-                    let path_str = video.to_string_lossy().to_string();
-                    if media::mark_episode_available(pool, show.id, s, e, &path_str).await? {
-                        summary.episodes_matched += 1;
-                        matched_any = true;
+                if let Some((s, e)) = parse_tv_episode_from_path(&video, &show_dir) {
+                    discovered_seasons.insert(s);
+                    discovered_eps.push((s, e, video));
+                }
+            }
+            if discovered_eps.is_empty() {
+                continue;
+            }
+
+            let raw_name = show_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            let parsed = parse_media_folder_name(raw_name);
+            if parsed.title.is_empty() && parsed.tmdb_id.is_none() {
+                continue;
+            }
+
+            let norm_folder = normalize_title(&parsed.title);
+            let existing_idx = if let Some(tid) = parsed.tmdb_id {
+                existing_shows.iter().position(|s| s.tmdb_id == tid)
+            } else {
+                existing_shows.iter().position(|s| {
+                    normalize_title(&s.title) == norm_folder
+                        && years_compatible(parsed.year, s.year)
+                })
+            };
+
+            let (show, newly_created) = if let Some(idx) = existing_idx {
+                (existing_shows[idx].clone(), false)
+            } else if let Some(client) = tmdb_active {
+                let resolved_id = if let Some(tid) = parsed.tmdb_id {
+                    Some(tid)
+                } else {
+                    let mut results = match client.search_tv(&parsed.title, parsed.year).await {
+                        Ok(r) => r,
+                        Err(err) => {
+                            warn!(folder = %raw_name, error = %err, "TMDB TV search failed during library scan");
+                            continue;
+                        }
+                    };
+                    if results.is_empty() && parsed.year.is_some() {
+                        results = client
+                            .search_tv(&parsed.title, None)
+                            .await
+                            .unwrap_or_default();
+                    }
+                    pick_tmdb_candidate(&parsed, &results).map(|c| c.tmdb_id)
+                };
+
+                let Some(tmdb_id) = resolved_id else {
+                    debug!(folder = %raw_name, "could not match TV folder on TMDB");
+                    continue;
+                };
+
+                if let Some(existing) = existing_shows.iter().find(|s| s.tmdb_id == tmdb_id) {
+                    (existing.clone(), false)
+                } else {
+                    let details = match client.tv_details(tmdb_id).await {
+                        Ok(d) => d,
+                        Err(err) => {
+                            warn!(folder = %raw_name, tmdb_id, error = %err, "failed to fetch TMDB TV details during library scan");
+                            continue;
+                        }
+                    };
+                    let upserted = media::upsert_tv_show(
+                        pool,
+                        &UpsertTvShow {
+                            tmdb_id: details.id,
+                            imdb_id: details.imdb_id(),
+                            title: details.name.clone(),
+                            original_name: details.original_name.clone(),
+                            original_language: details.original_language.clone(),
+                            overview: details.overview.clone(),
+                            first_air_date: details.first_air_date.clone(),
+                            year: details.year(),
+                            poster_path: details.poster_path.clone(),
+                            backdrop_path: details.backdrop_path.clone(),
+                            show_status: details.status.clone(),
+                        },
+                    )
+                    .await?;
+                    for season_summary in &details.seasons {
+                        media::upsert_season(
+                            pool,
+                            &UpsertSeason {
+                                tv_show_id: upserted.id,
+                                season_number: season_summary.season_number,
+                                name: season_summary.name.clone(),
+                                overview: season_summary.overview.clone(),
+                                poster_path: season_summary.poster_path.clone(),
+                                air_date: season_summary.air_date.clone(),
+                                episode_count: season_summary.episode_count,
+                                monitored: false,
+                            },
+                        )
+                        .await?;
+                    }
+                    existing_shows.push(upserted.clone());
+                    (upserted, true)
+                }
+            } else {
+                continue;
+            };
+
+            let mut season_ids: HashMap<i32, i64> = media::list_seasons(pool, show.id)
+                .await?
+                .into_iter()
+                .map(|s| (s.season_number, s.id))
+                .collect();
+            let mut existing_ep_map: HashMap<(i32, i32), (String, Option<String>)> =
+                media::list_episodes(pool, show.id)
+                    .await?
+                    .into_iter()
+                    .map(|e| ((e.season_number, e.episode_number), (e.status, e.file_path)))
+                    .collect();
+
+            // Fetch TMDB episode metadata for any discovered season that has missing episode rows
+            if let Some(client) = tmdb_active {
+                for &season_num in &discovered_seasons {
+                    let missing_in_season = discovered_eps.iter().any(|(s, e, _)| {
+                        *s == season_num && !existing_ep_map.contains_key(&(*s, *e))
+                    });
+                    if !missing_in_season {
+                        continue;
+                    }
+                    match client.season_details(show.tmdb_id, season_num).await {
+                        Ok(sd) => {
+                            let season_row = media::upsert_season(
+                                pool,
+                                &UpsertSeason {
+                                    tv_show_id: show.id,
+                                    season_number: sd.season_number,
+                                    name: if sd.name.is_empty() {
+                                        format!("Season {}", sd.season_number)
+                                    } else {
+                                        sd.name
+                                    },
+                                    overview: sd.overview,
+                                    poster_path: sd.poster_path,
+                                    air_date: sd.air_date,
+                                    episode_count: sd.episodes.len() as i32,
+                                    monitored: false,
+                                },
+                            )
+                            .await?;
+                            season_ids.insert(season_row.season_number, season_row.id);
+
+                            for ep in sd.episodes {
+                                let row = media::upsert_episode(
+                                    pool,
+                                    &UpsertEpisode {
+                                        tv_show_id: show.id,
+                                        season_id: season_row.id,
+                                        season_number: ep.season_number,
+                                        episode_number: ep.episode_number,
+                                        title: ep.name,
+                                        overview: ep.overview,
+                                        air_date: ep.air_date,
+                                        still_path: ep.still_path,
+                                        monitored: false,
+                                    },
+                                )
+                                .await?;
+                                existing_ep_map
+                                    .entry((row.season_number, row.episode_number))
+                                    .or_insert((row.status, row.file_path));
+                            }
+                        }
+                        Err(err) => {
+                            warn!(
+                                show = %show.title,
+                                tmdb_id = show.tmdb_id,
+                                season = season_num,
+                                error = %err,
+                                "failed to load season details from TMDB during library scan"
+                            );
+                        }
                     }
                 }
             }
-            if matched_any {
+
+            let mut matched_any = false;
+            for (s, e, video) in discovered_eps {
+                let path_str = video.to_string_lossy().to_string();
+                if let Some((status, existing_path)) = existing_ep_map.get(&(s, e))
+                    && status == "available"
+                    && existing_path.as_deref() == Some(path_str.as_str())
+                {
+                    continue;
+                }
+
+                // If the episode row still doesn't exist (e.g. TMDB lacked it), create a fallback row
+                // when TMDB discovery is active or the season already exists.
+                if !existing_ep_map.contains_key(&(s, e)) && tmdb_active.is_some() {
+                    let season_id = if let Some(&sid) = season_ids.get(&s) {
+                        sid
+                    } else {
+                        let srow = media::upsert_season(
+                            pool,
+                            &UpsertSeason {
+                                tv_show_id: show.id,
+                                season_number: s,
+                                name: format!("Season {s}"),
+                                overview: String::new(),
+                                poster_path: None,
+                                air_date: None,
+                                episode_count: 0,
+                                monitored: false,
+                            },
+                        )
+                        .await?;
+                        season_ids.insert(s, srow.id);
+                        srow.id
+                    };
+                    let row = media::upsert_episode(
+                        pool,
+                        &UpsertEpisode {
+                            tv_show_id: show.id,
+                            season_id,
+                            season_number: s,
+                            episode_number: e,
+                            title: format!("Episode {e}"),
+                            overview: String::new(),
+                            air_date: None,
+                            still_path: None,
+                            monitored: false,
+                        },
+                    )
+                    .await?;
+                    existing_ep_map.insert((s, e), (row.status, row.file_path));
+                }
+
+                let was_available = existing_ep_map
+                    .get(&(s, e))
+                    .is_some_and(|(st, _)| st == "available");
+
+                if media::mark_episode_available(pool, show.id, s, e, &path_str).await? {
+                    existing_ep_map.insert((s, e), ("available".to_string(), Some(path_str)));
+                    if !was_available {
+                        summary.episodes_matched += 1;
+                    }
+                    matched_any = true;
+                }
+            }
+
+            if matched_any || newly_created {
                 media::recompute_tv_show_statuses(pool, show.id).await?;
                 requests::sync_tv_requests_status(pool, show.id).await?;
             }
         }
     }
+
+    info!(
+        movies_matched = summary.movies_matched,
+        episodes_matched = summary.episodes_matched,
+        "Library scan completed"
+    );
 
     Ok(summary)
 }
@@ -376,7 +929,11 @@ fn collect_video_files_rec(
             .with_context(|| format!("failed to read directory {}", path.display()))?
         {
             let entry = entry?;
-            collect_video_files_rec(&entry.path(), min_bytes, out)?;
+            let child = entry.path();
+            if is_hidden_entry(&child) {
+                continue;
+            }
+            collect_video_files_rec(&child, min_bytes, out)?;
         }
     }
     Ok(())

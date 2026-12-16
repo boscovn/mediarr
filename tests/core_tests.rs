@@ -10,8 +10,8 @@ use mediarr::integrations::qbittorrent::QbittorrentClient;
 use mediarr::integrations::tmdb::{MediaKind, TmdbClient};
 use mediarr::services::auth::{authenticate, register_user};
 use mediarr::services::importer::{
-    import_download_with_min_bytes, map_download_path, parse_season_episode, sanitize_filename,
-    scan_libraries,
+    import_download_with_min_bytes, map_download_path, parse_media_folder_name,
+    parse_season_episode, sanitize_filename, scan_libraries, scan_libraries_with_tmdb,
 };
 use mediarr::services::requests;
 use mediarr::services::scorer::{
@@ -3923,4 +3923,257 @@ fn xdg_and_distro_path_resolution_respects_precedence() {
         resolve_data_dir_with(|k| d6.get(k).cloned()),
         PathBuf::from("/var/lib/mediarr")
     );
+}
+
+#[test]
+fn media_folder_name_parser_extracts_title_year_and_tmdb_id() {
+    let p1 = parse_media_folder_name("28 Days Later (2002) [tmdbid-170]");
+    assert_eq!(p1.title, "28 Days Later");
+    assert_eq!(p1.year, Some(2002));
+    assert_eq!(p1.tmdb_id, Some(170));
+
+    let p2 = parse_media_folder_name("Mike Judge's Beavis and Butt-Head (2022)  [tmdbid-203489]");
+    assert_eq!(p2.title, "Mike Judge's Beavis and Butt-Head");
+    assert_eq!(p2.year, Some(2022));
+    assert_eq!(p2.tmdb_id, Some(203489));
+
+    let p3 = parse_media_folder_name("Airbag (1997)");
+    assert_eq!(p3.title, "Airbag");
+    assert_eq!(p3.year, Some(1997));
+    assert_eq!(p3.tmdb_id, None);
+
+    let p4 = parse_media_folder_name("The Matrix (1999) {tmdb-603}");
+    assert_eq!(p4.title, "The Matrix");
+    assert_eq!(p4.year, Some(1999));
+    assert_eq!(p4.tmdb_id, Some(603));
+
+    let p5 = parse_media_folder_name("Minions The Rise Of Gru (2022) [1080p] [WEBRip]");
+    assert_eq!(p5.title, "Minions The Rise Of Gru");
+    assert_eq!(p5.year, Some(2022));
+    assert_eq!(p5.tmdb_id, None);
+
+    let p6 = parse_media_folder_name("BOBOBO");
+    assert_eq!(p6.title, "BOBOBO");
+    assert_eq!(p6.year, None);
+    assert_eq!(p6.tmdb_id, None);
+}
+
+#[tokio::test]
+async fn library_scan_discovers_untracked_movies_and_tv_via_tmdb_and_skips_hidden() {
+    let server = MockServer::start().await;
+
+    // Movie with explicit [tmdbid-170]
+    Mock::given(method("GET"))
+        .and(path("/movie/170"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 170,
+            "title": "28 Days Later",
+            "overview": "Rage virus",
+            "release_date": "2002-10-31",
+            "poster_path": "/28days.jpg",
+            "runtime": 113,
+            "original_language": "en",
+            "external_ids": { "imdb_id": "tt0289043" }
+        })))
+        .mount(&server)
+        .await;
+
+    // Movie without tmdbid tag -> search + details
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .and(query_param("query", "Airbag"))
+        .and(query_param("year", "1997"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{
+                "id": 9999,
+                "title": "Airbag",
+                "overview": "Spanish road comedy",
+                "release_date": "1997-06-20",
+                "original_language": "es"
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/movie/9999"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 9999,
+            "title": "Airbag",
+            "overview": "Spanish road comedy",
+            "release_date": "1997-06-20",
+            "poster_path": "/airbag.jpg",
+            "runtime": 125,
+            "original_language": "es"
+        })))
+        .mount(&server)
+        .await;
+
+    // TV show with explicit [tmdbid-2190]
+    Mock::given(method("GET"))
+        .and(path("/tv/2190"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 2190,
+            "name": "South Park",
+            "overview": "Colorado town",
+            "first_air_date": "1997-08-13",
+            "poster_path": "/sp.jpg",
+            "status": "Returning Series",
+            "original_language": "en",
+            "seasons": [
+                { "season_number": 28, "name": "Season 28", "episode_count": 2 }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/tv/2190/season/28"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "season_number": 28,
+            "name": "Season 28",
+            "episodes": [
+                { "season_number": 28, "episode_number": 2, "name": "Ep Two" },
+                { "season_number": 28, "episode_number": 3, "name": "Ep Three" }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    // TV show without year/tmdbid and Spanish "Capítulo" episode naming
+    Mock::given(method("GET"))
+        .and(path("/search/tv"))
+        .and(query_param("query", "BOBOBO"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{
+                "id": 30001,
+                "name": "Bobobo-bo Bo-bobo",
+                "overview": "Absurd anime",
+                "first_air_date": "2003-11-08",
+                "original_language": "ja"
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/tv/30001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 30001,
+            "name": "Bobobo-bo Bo-bobo",
+            "overview": "Absurd anime",
+            "first_air_date": "2003-11-08",
+            "status": "Ended",
+            "original_language": "ja",
+            "seasons": [
+                { "season_number": 1, "name": "Season 1", "episode_count": 1 }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/tv/30001/season/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "season_number": 1,
+            "name": "Season 1",
+            "episodes": [
+                { "season_number": 1, "episode_number": 1, "name": "The Bo-nafide" }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let tmp = TempDir::new().unwrap();
+    let movies_dir = tmp.path().join("movies");
+    let tv_dir = tmp.path().join("tv");
+    let dl_dir = tmp.path().join("torrents");
+    fs::create_dir_all(&dl_dir).unwrap();
+
+    // Populate movies
+    let m1_dir = movies_dir.join("28 Days Later (2002) [tmdbid-170]");
+    fs::create_dir_all(&m1_dir).unwrap();
+    fs::write(m1_dir.join("28 Days Later (2002).mkv"), vec![0u8; 1024]).unwrap();
+
+    let m2_dir = movies_dir.join("Airbag (1997)");
+    fs::create_dir_all(&m2_dir).unwrap();
+    fs::write(m2_dir.join("Airbag (1997).mp4"), vec![0u8; 1024]).unwrap();
+
+    // Hidden dot-directory and empty directory should both be ignored
+    let hidden_m = movies_dir.join(".28 Days Later (2002)");
+    fs::create_dir_all(&hidden_m).unwrap();
+    fs::write(hidden_m.join("old.mkv"), vec![0u8; 1024]).unwrap();
+    fs::create_dir_all(movies_dir.join("Empty Movie (2025)")).unwrap();
+
+    // Populate TV shows
+    let sp_s28 = tv_dir.join("South Park (1997) [tmdbid-2190]/Season 28");
+    fs::create_dir_all(&sp_s28).unwrap();
+    fs::write(
+        sp_s28.join("South Park S28E02 - IMPORTED.mkv"),
+        vec![0u8; 1024],
+    )
+    .unwrap();
+    fs::write(
+        sp_s28.join("South Park S28E03 - IMPORTED.mkv"),
+        vec![0u8; 1024],
+    )
+    .unwrap();
+
+    let bobobo_dir = tv_dir.join("BOBOBO/Bobobo ");
+    fs::create_dir_all(&bobobo_dir).unwrap();
+    fs::write(bobobo_dir.join("BoBoBo Capítulo 01.mp4"), vec![0u8; 1024]).unwrap();
+
+    let hidden_tv = tv_dir.join(".Dilbert (1999)/Season 1");
+    fs::create_dir_all(&hidden_tv).unwrap();
+    fs::write(hidden_tv.join("Dilbert S01E01.mkv"), vec![0u8; 1024]).unwrap();
+
+    let media_cfg = MediaConfig {
+        movie_directory: movies_dir,
+        tv_directory: tv_dir,
+        download_directory: dl_dir,
+        import_mode: ImportMode::Hardlink,
+        remote_download_prefix: None,
+        local_download_prefix: None,
+        languages: LanguageConfig::default(),
+    };
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.metadata.tmdb.base_url = server.uri();
+    cfg.metadata.tmdb.api_key = "test-tmdb-key".into();
+    let tmdb = TmdbClient::new(cfg.metadata.tmdb).unwrap();
+
+    let pool = db::connect_in_memory().await.unwrap();
+
+    // First scan discovers all 2 movies and 3 episodes across 2 TV shows
+    let summary = scan_libraries_with_tmdb(&pool, &media_cfg, Some(&tmdb))
+        .await
+        .unwrap();
+    assert_eq!(summary.movies_matched, 2);
+    assert_eq!(summary.episodes_matched, 3);
+
+    let movies = media::list_movies(&pool, None).await.unwrap();
+    assert_eq!(movies.len(), 2);
+    assert!(
+        movies
+            .iter()
+            .all(|m| m.status == "available" && m.file_path.is_some())
+    );
+
+    let shows = media::list_tv_shows(&pool, None).await.unwrap();
+    assert_eq!(shows.len(), 2);
+    let sp = shows.iter().find(|s| s.tmdb_id == 2190).unwrap();
+    assert_eq!(sp.status, "available");
+    let sp_eps = media::list_episodes(&pool, sp.id).await.unwrap();
+    assert_eq!(sp_eps.len(), 2);
+    assert!(sp_eps.iter().all(|e| e.status == "available"));
+
+    let bobobo = shows.iter().find(|s| s.tmdb_id == 30001).unwrap();
+    assert_eq!(bobobo.status, "available");
+
+    // Re-running scan is idempotent and matches 0 new items
+    let second = scan_libraries_with_tmdb(&pool, &media_cfg, Some(&tmdb))
+        .await
+        .unwrap();
+    assert_eq!(second.movies_matched, 0);
+    assert_eq!(second.episodes_matched, 0);
 }

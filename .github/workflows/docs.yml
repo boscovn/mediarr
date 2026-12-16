@@ -3,9 +3,8 @@ name: Docs
 on:
   push:
     branches: [main]
-    paths:
-      - "docs/**"
-      - ".github/workflows/docs.yml"
+    tags:
+      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -22,8 +21,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Setup Pages
+        id: pages
         uses: actions/configure-pages@v5
 
       - name: Install mdBook
@@ -31,8 +34,11 @@ jobs:
         with:
           tool: mdbook
 
-      - name: Build mdBook
-        run: mdbook build docs --dest-dir ../book-out
+      - name: Build versioned mdBook
+        env:
+          OUT_DIR: book-out
+          BASE_URL: ${{ steps.pages.outputs.base_path }}
+        run: bash scripts/build-versioned-docs.sh
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

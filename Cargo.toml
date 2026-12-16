@@ -3,7 +3,7 @@ members = [".", "tools/bundle-assets"]
 
 [package]
 name = "mediarr"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 description = "Self-hosted media manager and request portal built with Rust and Tokio Topcoat"

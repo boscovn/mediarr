@@ -166,7 +166,9 @@ pub async fn scan(cx: &Cx) -> Result<SeeOther> {
     let state: &AppState = context(cx);
     let base = href!(page).resolve(cx);
 
-    match importer::scan_libraries(&state.db, &state.config.media).await {
+    match importer::scan_libraries_with_tmdb(&state.db, &state.config.media, Some(&state.tmdb))
+        .await
+    {
         Ok(summary) => {
             set_flash(
                 cx,

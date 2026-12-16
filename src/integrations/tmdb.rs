@@ -382,6 +382,56 @@ impl TmdbClient {
             .collect())
     }
 
+    pub async fn search_movies(
+        &self,
+        query: &str,
+        year: Option<i32>,
+    ) -> anyhow::Result<Vec<MediaSummary>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut params = vec![
+            ("query", trimmed.to_string()),
+            ("include_adult", "false".to_string()),
+        ];
+        if let Some(y) = year {
+            params.push(("year", y.to_string()));
+        }
+        let resp: PagedResponse<RawMultiItem> = self.get_json("/search/movie", &params).await?;
+
+        Ok(resp
+            .results
+            .into_iter()
+            .filter_map(|item| map_item(item, Some(MediaKind::Movie)))
+            .collect())
+    }
+
+    pub async fn search_tv(
+        &self,
+        query: &str,
+        year: Option<i32>,
+    ) -> anyhow::Result<Vec<MediaSummary>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut params = vec![
+            ("query", trimmed.to_string()),
+            ("include_adult", "false".to_string()),
+        ];
+        if let Some(y) = year {
+            params.push(("first_air_date_year", y.to_string()));
+        }
+        let resp: PagedResponse<RawMultiItem> = self.get_json("/search/tv", &params).await?;
+
+        Ok(resp
+            .results
+            .into_iter()
+            .filter_map(|item| map_item(item, Some(MediaKind::Tv)))
+            .collect())
+    }
+
     pub async fn movie_details(&self, tmdb_id: i64) -> anyhow::Result<MovieDetails> {
         self.get_json(
             &format!("/movie/{tmdb_id}"),

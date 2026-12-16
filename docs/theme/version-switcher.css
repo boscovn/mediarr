@@ -1,0 +1,64 @@
+/* Version switcher control in mdBook menu bar */
+.mediarr-version-switcher {
+    display: inline-flex;
+    align-items: center;
+    margin-right: 0.4rem;
+    vertical-align: middle;
+}
+
+.mediarr-version-select {
+    appearance: none;
+    -webkit-appearance: none;
+    background-color: var(--theme-popup-bg, var(--sidebar-bg, #1f1f1f));
+    color: var(--fg, #e6e1dc);
+    border: 1px solid var(--theme-popup-border, rgba(128, 128, 128, 0.35));
+    border-radius: 4px;
+    padding: 0.2rem 1.55rem 0.2rem 0.55rem;
+    font-size: 0.82rem;
+    font-family: inherit;
+    line-height: 1.4;
+    cursor: pointer;
+    background-image: linear-gradient(45deg, transparent 50%, var(--icons, #999) 50%),
+                      linear-gradient(135deg, var(--icons, #999) 50%, transparent 50%);
+    background-position: calc(100% - 0.65rem) 50%, calc(100% - 0.38rem) 50%;
+    background-size: 5px 5px, 5px 5px;
+    background-repeat: no-repeat;
+    transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.mediarr-version-select:hover,
+.mediarr-version-select:focus {
+    border-color: var(--links, #d99b26);
+    outline: none;
+}
+
+/* Outdated / unreleased version banner */
+.mediarr-version-banner {
+    margin: 0 0 1.4rem 0;
+    padding: 0.7rem 1rem;
+    border-radius: 6px;
+    border: 1px solid rgba(217, 155, 38, 0.45);
+    background-color: rgba(217, 155, 38, 0.1);
+    color: var(--fg, inherit);
+    font-size: 0.92rem;
+    line-height: 1.5;
+}
+
+.mediarr-version-banner--dev {
+    border-color: rgba(217, 155, 38, 0.55);
+    background-color: rgba(217, 155, 38, 0.12);
+}
+
+.mediarr-version-banner a {
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+@media (max-width: 600px) {
+    .mediarr-version-select {
+        font-size: 0.75rem;
+        padding: 0.15rem 1.3rem 0.15rem 0.4rem;
+        max-width: 7.5rem;
+    }
+}
