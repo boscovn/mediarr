@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation (mdBook)
+    url: https://boscovn.github.io/mediarr/
+    about: Check the installation, configuration, and troubleshooting guides before opening an issue.

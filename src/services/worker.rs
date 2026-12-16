@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::{debug, error, info, warn};
 
@@ -9,7 +10,10 @@ use crate::state::AppState;
 
 const MISSING_TORRENT_GRACE_SECONDS: i64 = 60;
 
-pub fn spawn_background_worker(state: AppState) -> JoinHandle<()> {
+pub fn spawn_background_worker(
+    state: AppState,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let interval_secs = state
             .config
@@ -23,17 +27,32 @@ pub fn spawn_background_worker(state: AppState) -> JoinHandle<()> {
         );
 
         loop {
+            if *shutdown_rx.borrow() {
+                break;
+            }
+
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(interval_secs)) => {}
                 _ = state.worker_notify.notified() => {
                     debug!("Background worker woken immediately");
                 }
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+
+            if *shutdown_rx.borrow() {
+                break;
             }
 
             if let Err(err) = sync_downloads_once(&state).await {
                 warn!(error = %err, "Error during qBittorrent download sync");
             }
         }
+
+        info!("Background qBittorrent poller & importer stopped cleanly");
     })
 }
 

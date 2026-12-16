@@ -1,0 +1,44 @@
+name: Feature Request
+description: Propose a new feature or enhancement for Mediarr.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before proposing a feature, please keep Mediarr's core design constraints in mind:
+        - **Declarative `config.toml`** (no Radarr/Sonarr-style UI-mutated integration settings)
+        - **Torrent-only** (no Usenet / NZB)
+        - **Single binary + embedded SQLite + pure SSR** (no PostgreSQL, no SPA/Wasm frontend)
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What problem are you trying to solve or what workflow is missing?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should this work (including any proposed `config.toml` keys or UI changes)?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered (optional)
+      description: Any workarounds or alternative designs you considered.
+
+  - type: checkboxes
+    id: alignment
+    attributes:
+      label: Scope & contribution
+      options:
+        - label: This fits Mediarr's principles (declarative config, torrent-only, SQLite, pure SSR).
+          required: true
+        - label: I'd be interested in opening a small, focused PR for this once the design is agreed upon (optional).
+          required: false

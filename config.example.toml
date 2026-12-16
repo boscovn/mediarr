@@ -11,6 +11,9 @@ port = 3000
 # Optional octal permissions applied to the Unix socket file (accepts string like "0660" or octal 0o660).
 # unix_socket_mode = "0660"
 base_url = "http://localhost:3000"
+# Optional list of trusted reverse-proxy IPs or CIDRs (e.g. ["127.0.0.1", "::1", "172.16.0.0/12"])
+# so X-Forwarded-For / client IP headers are honored when Mediarr sits behind a TCP reverse proxy.
+trusted_proxies = []
 
 [database]
 path = "./data/mediarr.db"

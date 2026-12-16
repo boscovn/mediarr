@@ -1,0 +1,15 @@
+[book]
+title = "Mediarr Documentation"
+description = "Self-hosted media manager and request portal built with Rust and Tokio Topcoat"
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+git-repository-url = "https://github.com/boscovn/mediarr"
+edit-url-template = "https://github.com/boscovn/mediarr/edit/main/docs/{path}"
+default-theme = "coal"
+preferred-dark-theme = "coal"
+no-section-label = true

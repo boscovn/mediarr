@@ -1,0 +1,86 @@
+# Configuration Reference
+
+Mediarr reads its configuration from `--config <PATH>`, the `MEDIARR_CONFIG` environment variable, or `./config.toml`. Validate your file at any time with:
+
+```bash
+mediarr --check-config --config /path/to/config.toml
+```
+
+## `[server]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `host` | `"127.0.0.1"` | TCP bind address (ignored when `unix_socket` is set). Use `"0.0.0.0"` inside Docker. |
+| `port` | `3000` | TCP port (ignored when `unix_socket` is set). |
+| `unix_socket` | _unset_ | Optional Unix domain socket path (e.g. `"/run/mediarr/mediarr.sock"`). Cleaned up on graceful shutdown. |
+| `unix_socket_mode` | _unset_ | Optional octal permissions on the Unix socket (e.g. `"0660"` or `0o660`). |
+| `base_url` | `"http://localhost:3000"` | Public URL used for OIDC callback URIs and notification click-through links. |
+| `trusted_proxies` | `[]` | List of trusted reverse-proxy IPs or CIDRs (e.g. `["127.0.0.1", "::1", "172.16.0.0/12"]`). |
+
+## `[database]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `path` | `"./data/mediarr.db"` | Path to the SQLite database file (parent directories are created automatically; WAL mode enabled). |
+
+## `[media]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `movie_directory` | `"./data/media/movies"` | Destination root for imported movies. |
+| `tv_directory` | `"./data/media/tv"` | Destination root for imported TV shows. |
+| `download_directory` | `"./data/downloads"` | Local path where completed downloads are read from. |
+| `import_mode` | `"hardlink"` | `"hardlink"` (falls back to copy across filesystems), `"copy"`, or `"move"`. |
+| `remote_download_prefix` | _unset_ | Optional qBittorrent path prefix to remap (must be paired with `local_download_prefix`). |
+| `local_download_prefix` | _unset_ | Local filesystem prefix corresponding to `remote_download_prefix`. |
+
+See [Audio Languages & Release Scoring](languages-and-scoring.md) for `[media.languages]`.
+
+## `[auth]` & `[auth.oidc]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `local_enabled` | `true` | Enable local Argon2id email/password accounts. |
+| `registration_enabled` | `true` | Allow public signups on `/register` (always allowed when 0 users exist and `local_enabled = true`). |
+| `session_lifetime_hours` | `336` | Session cookie and DB lifetime in hours (default: 14 days). |
+| `secure_cookies` | `false` | Set `true` behind HTTPS (switches session cookie to `__Host-mediarr_session` with `Secure`). |
+| `admin_emails` | `[]` | Emails automatically granted Admin role on registration or OIDC sign-in. |
+
+See [Authentication](../guides/authentication.md) for `[auth.oidc]` options.
+
+## `[metadata.tmdb]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `api_key` | `""` | TMDB v3 API Key or v4 Read Access Token. |
+| `base_url` | `"https://api.themoviedb.org/3"` | TMDB API base URL. |
+| `image_base_url` | `"https://image.tmdb.org/t/p"` | TMDB poster/backdrop image base URL. |
+| `language` | `"en-US"` | Default TMDB metadata language. |
+
+## `[indexers.prowlarr]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `url` | `"http://localhost:9696"` | Prowlarr URL (or `unix:///path/to.sock`). |
+| `unix_socket` | _unset_ | Optional local Unix domain socket for Prowlarr. |
+| `api_key` | `""` | Prowlarr API key. |
+| `timeout_seconds` | `30` | HTTP request timeout. |
+| `min_seeders` | `1` | Minimum seeders required for auto-grab. |
+| `preferred_resolutions` | `["1080p", "2160p", "720p"]` | Resolution preference order. |
+| `indexer_ids` | `[]` | Optional allowlist of Prowlarr indexer IDs (empty = all enabled torrent indexers). |
+
+## `[downloads.qbittorrent]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `url` | `"http://localhost:8080"` | qBittorrent Web UI URL (or `unix:///path/to.sock`). |
+| `unix_socket` | _unset_ | Optional local Unix domain socket bridge. |
+| `username` / `password` | `"admin"` / `""` | qBittorrent Web API credentials. |
+| `category_movies` | `"mediarr-movies"` | Category assigned to movie downloads. |
+| `category_tv` | `"mediarr-tv"` | Category assigned to TV downloads. |
+| `poll_interval_seconds` | `15` | Background poller interval (minimum 5s). |
+| `auto_import` | `true` | Automatically import completed torrents into your library. |
+
+## `[notifications.ntfy]` & `[notifications.jellyfin]`
+
+See [Notifications](../guides/notifications.md) for all notification keys and event toggles.

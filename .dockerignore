@@ -8,6 +8,7 @@
 !build.rs
 !styles.css
 !src
+!tools
 !migrations
 !l10n
 

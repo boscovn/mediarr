@@ -59,6 +59,8 @@ pub struct ServerConfig {
     pub unix_socket_mode: Option<u32>,
     #[serde(default = "default_base_url")]
     pub base_url: String,
+    #[serde(default)]
+    pub trusted_proxies: Vec<String>,
 }
 
 impl Default for ServerConfig {
@@ -69,6 +71,7 @@ impl Default for ServerConfig {
             unix_socket: None,
             unix_socket_mode: None,
             base_url: default_base_url(),
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -559,6 +562,16 @@ impl Config {
                 return Err(ConfigError::Validation("server.port must be > 0".into()));
             }
         }
+        for proxy in &self.server.trusted_proxies {
+            let trimmed = proxy.trim();
+            let valid = trimmed.parse::<std::net::IpAddr>().is_ok()
+                || trimmed.parse::<topcoat::router::IpNet>().is_ok();
+            if !valid {
+                return Err(ConfigError::Validation(format!(
+                    "server.trusted_proxies contains invalid IP address or CIDR '{proxy}'"
+                )));
+            }
+        }
         if self.auth.session_lifetime_hours == 0 {
             return Err(ConfigError::Validation(
                 "auth.session_lifetime_hours must be > 0".into(),
@@ -715,6 +728,47 @@ impl Config {
 
     pub fn session_lifetime(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.auth.session_lifetime_hours * 3600)
+    }
+
+    /// Returns non-fatal production hygiene warnings for startup logs and `--check-config`.
+    pub fn startup_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let base_url_lc = self.server.base_url.trim().to_ascii_lowercase();
+        if base_url_lc.starts_with("https://") && !self.auth.secure_cookies {
+            warnings.push(
+                "server.base_url uses https:// but auth.secure_cookies is false; set auth.secure_cookies = true in production."
+                    .into(),
+            );
+        }
+        if self.server.unix_socket_path().is_none()
+            && matches!(self.server.host.trim(), "0.0.0.0" | "::")
+            && !self.auth.secure_cookies
+            && self.auth.local_enabled
+        {
+            warnings.push(
+                "server.host binds all interfaces with auth.secure_cookies = false; place Mediarr behind an HTTPS reverse proxy and enable auth.secure_cookies = true."
+                    .into(),
+            );
+        }
+        if self.downloads.qbittorrent.password == "adminadmin" {
+            warnings.push(
+                "downloads.qbittorrent.password is set to the development default ('adminadmin'); change it for production."
+                    .into(),
+            );
+        }
+        if self.metadata.tmdb.api_key.trim().is_empty() {
+            warnings.push(
+                "metadata.tmdb.api_key is empty; Discover and media search will be disabled until configured."
+                    .into(),
+            );
+        }
+        if self.indexers.prowlarr.api_key.trim().is_empty() {
+            warnings.push(
+                "indexers.prowlarr.api_key is empty; release search and auto-grab will be disabled until configured."
+                    .into(),
+            );
+        }
+        warnings
     }
 }
 

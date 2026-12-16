@@ -1,9 +1,22 @@
+[workspace]
+members = [".", "tools/bundle-assets"]
+
 [package]
 name = "mediarr"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 description = "Self-hosted media manager and request portal built with Rust and Tokio Topcoat"
+repository = "https://github.com/boscovn/mediarr"
+homepage = "https://boscovn.github.io/mediarr/"
+readme = "README.md"
+keywords = ["media", "self-hosted", "jellyfin", "qbittorrent", "topcoat"]
+categories = ["web-programming::http-server", "multimedia"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
 
 [dependencies]
 anyhow = "1"

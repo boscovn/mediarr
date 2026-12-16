@@ -13,6 +13,7 @@
     pkg-config
     openssl
     git
+    mdbook
   ];
   treefmt = {
     enable = true;

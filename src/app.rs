@@ -19,7 +19,12 @@ use topcoat::context::{Cx, context, try_context};
 use topcoat::cookie::CookieLayer;
 use topcoat::l10n::{accept_language, locale as request_locale, negotiate};
 use topcoat::metadata::Metadata;
-use topcoat::router::error::{BadRequestError, NotFoundError};
+use topcoat::router::error::{
+    BadRequestError, ContentTooLargeError, ForbiddenError, InternalServerError,
+    MethodNotAllowedError, NotFoundError, RedirectError, SeeOther, ServiceUnavailableError,
+    TooManyRequestsError, UnauthorizedError,
+};
+use topcoat::router::header::{HeaderName, HeaderValue};
 use topcoat::router::request::try_headers;
 use topcoat::router::response::Response;
 use topcoat::router::{
@@ -38,7 +43,7 @@ use crate::integrations::tmdb::{MediaKind, MediaSummary};
 use crate::services::auth::{MediarrCookieTokenStore, require_user};
 use crate::state::AppState;
 
-const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#f4f4f5"/><text x="16" y="22" text-anchor="middle" font-family="system-ui,sans-serif" font-size="18" font-weight="700" fill="#09090b">M</text></svg>"##;
+const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="0.5" y="0.5" width="31" height="31" rx="7" fill="#111114" stroke="#27272a" stroke-width="1"/><path fill="#f4f4f5" fill-rule="evenodd" d="M5 8h4.5v16H5V8zm1.25 1.6v2.4h2V9.6h-2zm0 5.2v2.4h2v-2.4h-2zm0 5.2v2.4h2V20h-2z"/><path fill="#f4f4f5" fill-rule="evenodd" d="M22.5 8H27v16h-4.5V8zm1.25 1.6v2.4h2V9.6h-2zm0 5.2v2.4h2v-2.4h-2zm0 5.2v2.4h2V20h-2z"/><path fill="none" stroke="#f4f4f5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M23 9.3l-5.8 4.2"/><path fill="none" stroke="#f4f4f5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M9 9.3l9.7 6.7-5 3.6v-5.7"/><polygon points="14.6,13.5 18.6,16.1 14.6,18.7" fill="#f59e0b"/></svg>"##;
 
 #[derive(Clone, Copy)]
 struct AssetsEnabled(bool);
@@ -69,6 +74,29 @@ impl Layer for ResponseStatusLayer {
 pub fn set_response_status(cx: &Cx, status: StatusCode) {
     if let Some(slot) = try_context::<Arc<ResponseStatusSlot>>(cx) {
         *slot.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SecurityHeadersLayer;
+
+impl Layer for SecurityHeadersLayer {
+    fn path(&self) -> Option<&Path> {
+        None
+    }
+
+    fn handle<'a>(&'a self, cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
+        Box::pin(async move {
+            let mut response = next.run(cx, body).await?;
+            let headers = response.headers_mut();
+            headers.entry(header::X_CONTENT_TYPE_OPTIONS).or_insert(HeaderValue::from_static("nosniff"));
+            headers.entry(header::X_FRAME_OPTIONS).or_insert(HeaderValue::from_static("DENY"));
+            headers.entry(header::REFERRER_POLICY).or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
+            headers
+                .entry(HeaderName::from_static("permissions-policy"))
+                .or_insert(HeaderValue::from_static("camera=(), microphone=(), geolocation=()"));
+            Ok(response)
+        })
     }
 }
 
@@ -109,16 +137,23 @@ fn build_styled_error_response(cx: &Cx, status: StatusCode) -> Result<Response> 
     let loc = error_page_locale(cx);
     let lang = loc.id().to_string();
     let code = status.as_u16();
-    let (heading, detail) = if status == StatusCode::BAD_REQUEST {
-        (
+    let (heading, detail) = match status {
+        StatusCode::BAD_REQUEST => (
             t!(error_400_title).resolve_in(&loc).into_owned(),
             t!(error_400_body).resolve_in(&loc).into_owned(),
-        )
-    } else {
-        (
+        ),
+        StatusCode::FORBIDDEN => (
+            t!(error_403_title).resolve_in(&loc).into_owned(),
+            t!(error_403_body).resolve_in(&loc).into_owned(),
+        ),
+        StatusCode::INTERNAL_SERVER_ERROR => (
+            t!(error_500_title).resolve_in(&loc).into_owned(),
+            t!(error_500_body).resolve_in(&loc).into_owned(),
+        ),
+        _ => (
             t!(error_404_title).resolve_in(&loc).into_owned(),
             t!(error_404_body).resolve_in(&loc).into_owned(),
-        )
+        ),
     };
     let back_label = t!(media_back_discover).resolve_in(&loc).into_owned();
 
@@ -132,13 +167,13 @@ fn build_styled_error_response(cx: &Cx, status: StatusCode) -> Result<Response> 
 <link rel="icon" type="image/svg+xml" href="/favicon.ico">
 <style>
   *,*::before,*::after{{box-sizing:border-box}}
-  body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:1.5rem;background:#09090b;color:#e4e4e7;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif}}
-  .card{{width:100%;max-width:26rem;border-radius:1rem;border:1px solid rgba(39,39,42,.9);background:rgba(24,24,27,.65);padding:2rem;text-align:center}}
-  .logo{{margin:0 auto 1rem;width:2.25rem;height:2.25rem;border-radius:.5rem;background:#f4f4f5;color:#09090b;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.95rem}}
-  .code{{display:inline-block;margin-bottom:.75rem;padding:.2rem .6rem;border-radius:9999px;background:rgba(244,63,94,.12);color:#fda4af;border:1px solid rgba(244,63,94,.25);font-family:ui-monospace,SFMono-Regular,monospace;font-size:.75rem;font-weight:600}}
-  h1{{margin:0;font-size:1.35rem;font-weight:600;color:#fafafa;letter-spacing:-.01em}}
-  p{{margin:.65rem 0 1.5rem;font-size:.875rem;line-height:1.5;color:#a1a1aa}}
-  a{{display:inline-flex;align-items:center;gap:.4rem;padding:.55rem 1rem;border-radius:.5rem;background:#f4f4f5;color:#09090b;font-size:.875rem;font-weight:500;text-decoration:none;transition:background .15s}}
+  body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:1.5rem;background:#0b0a09;color:#f6f1e7;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif}}
+  .card{{width:100%;max-width:26rem;border-radius:1rem;border:1px solid rgba(41,37,36,.95);background:#13110f;padding:2rem;text-align:center}}
+  .logo{{margin:0 auto 1rem;width:2.25rem;height:2.25rem;border-radius:.5rem;background:#f59e0b;color:#0b0a09;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.95rem}}
+  .code{{display:inline-block;margin-bottom:.75rem;padding:.2rem .6rem;border-radius:9999px;background:rgba(245,158,11,.12);color:#fcd34d;border:1px solid rgba(245,158,11,.3);font-family:ui-monospace,SFMono-Regular,monospace;font-size:.75rem;font-weight:600}}
+  h1{{margin:0;font-size:1.35rem;font-weight:600;color:#f6f1e7;letter-spacing:-.01em}}
+  p{{margin:.65rem 0 1.5rem;font-size:.875rem;line-height:1.5;color:#a8a29e}}
+  a{{display:inline-flex;align-items:center;gap:.4rem;padding:.55rem 1rem;border-radius:.5rem;background:#f6f1e7;color:#0b0a09;font-size:.875rem;font-weight:600;text-decoration:none;transition:background .15s}}
   a:hover{{background:#fff}}
 </style>
 </head>
@@ -174,13 +209,19 @@ impl Layer for ErrorPageLayer {
             match res {
                 Ok(resp) => {
                     let status = resp.status();
-                    if matches!(status, StatusCode::NOT_FOUND | StatusCode::BAD_REQUEST) {
-                        let is_html = resp
+                    if matches!(
+                        status,
+                        StatusCode::BAD_REQUEST
+                            | StatusCode::FORBIDDEN
+                            | StatusCode::NOT_FOUND
+                            | StatusCode::INTERNAL_SERVER_ERROR
+                    ) {
+                        let ct = resp
                             .headers()
                             .get(header::CONTENT_TYPE)
                             .and_then(|v| v.to_str().ok())
-                            .is_some_and(|ct| ct.contains("text/html"));
-                        if !is_html {
+                            .unwrap_or("");
+                        if !ct.contains("text/html") && !ct.contains("application/json") {
                             return build_styled_error_response(cx, status);
                         }
                     }
@@ -195,7 +236,33 @@ impl Layer for ErrorPageLayer {
                         Ok(_) => return build_styled_error_response(cx, StatusCode::BAD_REQUEST),
                         Err(err) => err,
                     };
-                    Err(err)
+                    let err = match err.downcast_cloned::<ForbiddenError>() {
+                        Ok(_) => return build_styled_error_response(cx, StatusCode::FORBIDDEN),
+                        Err(err) => err,
+                    };
+                    let err = match err.downcast_cloned::<InternalServerError>() {
+                        Ok(inner) => {
+                            tracing::error!(error = %inner, "Internal server error");
+                            return build_styled_error_response(
+                                cx,
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                            );
+                        }
+                        Err(err) => err,
+                    };
+                    // Let Topcoat handle framework control-flow / non-page HTTP errors natively.
+                    if err.is::<RedirectError>()
+                        || err.is::<SeeOther>()
+                        || err.is::<MethodNotAllowedError>()
+                        || err.is::<UnauthorizedError>()
+                        || err.is::<ContentTooLargeError>()
+                        || err.is::<ServiceUnavailableError>()
+                        || err.is::<TooManyRequestsError>()
+                    {
+                        return Err(err);
+                    }
+                    tracing::error!(error = %err, "Unhandled request error");
+                    build_styled_error_response(cx, StatusCode::INTERNAL_SERVER_ERROR)
                 }
             }
         })
@@ -206,10 +273,50 @@ pub fn build_router(state: AppState, assets: Option<AssetBundle>) -> Router {
     let secure_cookies = state.config.auth.secure_cookies;
     let session_lifetime = state.config.session_lifetime();
     let behind_unix_socket = state.config.server.unix_socket_path().is_some();
+    let configured_proxies = state.config.server.trusted_proxies.clone();
     let has_assets = assets.is_some();
 
     let mut builder = module_router!()
         .discover()
+        .route(RouteFn::new(
+            Method::GET,
+            "/healthz",
+            |cx: &Cx, _body: Body| {
+                Box::pin(async move {
+                    let state: &AppState = context(cx);
+                    let db_ok = sqlx::query_scalar::<_, i64>("SELECT 1")
+                        .fetch_one(&state.db)
+                        .await
+                        .is_ok();
+                    let (status, body) = if db_ok {
+                        (
+                            StatusCode::OK,
+                            serde_json::json!({
+                                "status": "ok",
+                                "version": env!("CARGO_PKG_VERSION"),
+                                "database": "ok",
+                            })
+                            .to_string(),
+                        )
+                    } else {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            serde_json::json!({
+                                "status": "degraded",
+                                "version": env!("CARGO_PKG_VERSION"),
+                                "database": "error",
+                            })
+                            .to_string(),
+                        )
+                    };
+                    Ok(Response::builder()
+                        .status(status)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::CACHE_CONTROL, "no-store")
+                        .body(Body::from(body))?)
+                })
+            },
+        ))
         .route(RouteFn::new(
             Method::GET,
             "/favicon.ico",
@@ -229,7 +336,8 @@ pub fn build_router(state: AppState, assets: Option<AssetBundle>) -> Router {
             secure_cookies,
         )))
         .with(SessionLifetime(session_lifetime))
-        // Pathless layer renders styled HTML for unmatched 404 and bad-request 400 responses.
+        // Pathless layers apply to all responses (including error pages and /healthz).
+        .layer(SecurityHeadersLayer)
         .layer(ErrorPageLayer)
         // For same-path layers (`/`), Topcoat executes the most recently registered layer first.
         // Register LocaleLayer before CookieLayer so cookies(cx) is ready when LocaleLayer runs.
@@ -238,9 +346,16 @@ pub fn build_router(state: AppState, assets: Option<AssetBundle>) -> Router {
         .layer(CookieLayer::new())
         .layer(RuntimeLayer::new());
 
-    if behind_unix_socket {
-        // Unix domain socket listeners have no peer IP address; trust the immediate reverse proxy.
-        builder = builder.trusted_proxies(TrustedProxies::new().nearest(1));
+    if behind_unix_socket || !configured_proxies.is_empty() {
+        let mut proxies = TrustedProxies::new();
+        if behind_unix_socket {
+            // Unix domain socket listeners have no peer IP address; trust the immediate reverse proxy.
+            proxies = proxies.nearest(1);
+        }
+        if !configured_proxies.is_empty() {
+            proxies = proxies.networks(configured_proxies.iter().map(|s| s.trim()));
+        }
+        builder = builder.trusted_proxies(proxies);
     }
 
     if let Some(bundle) = assets {
@@ -260,11 +375,7 @@ async fn root(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
             <head>
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1">
-                <link
-                    rel="icon"
-                    type="image/svg+xml"
-                    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f4f4f5'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='system-ui,sans-serif' font-size='18' font-weight='700' fill='%2309090b'%3EM%3C/text%3E%3C/svg%3E"
-                >
+                <link rel="icon" type="image/svg+xml" href="/favicon.ico">
                 topcoat::metadata::tags()
                 if has_assets {
                     <link rel="stylesheet" href=(tailwind::stylesheet!())>

@@ -468,9 +468,11 @@ pub async fn app_shell(
             <aside class="sticky top-0 hidden h-screen w-56 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950 md:flex lg:w-60">
                 <div class="flex h-14 items-center justify-between border-b border-zinc-800/80 px-4">
                     <a href=(href!(crate::app::discover)) class="group flex items-center gap-2.5">
-                        <span class="flex h-7 w-7 items-center justify-center rounded-md bg-zinc-100 text-zinc-950 transition group-hover:bg-white">
-                            <span class="block h-3.5 w-3.5">icon(data: lucide::FILM)</span>
-                        </span>
+                        <img
+                            src="/favicon.ico"
+                            alt="Mediarr"
+                            class="h-7 w-7 rounded-md transition group-hover:brightness-110"
+                        >
                         <span class="text-[15px] font-semibold tracking-tight text-zinc-50">
                             "Mediarr"
                         </span>
@@ -580,9 +582,7 @@ pub async fn app_shell(
                 <header class="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/85 backdrop-blur-md">
                     <div class="mx-auto flex w-full max-w-[1320px] flex-wrap items-center justify-between gap-x-3 gap-y-2.5 px-4 py-2.5 sm:px-6 md:h-14 md:flex-nowrap md:py-0 lg:px-8">
                         <a href=(href!(crate::app::discover)) class="order-1 flex shrink-0 items-center gap-2 md:hidden">
-                            <span class="flex h-7 w-7 items-center justify-center rounded-md bg-zinc-100 text-zinc-950">
-                                <span class="block h-3.5 w-3.5">icon(data: lucide::FILM)</span>
-                            </span>
+                            <img src="/favicon.ico" alt="Mediarr" class="h-7 w-7 rounded-md">
                             <span class="text-sm font-semibold tracking-tight text-zinc-50">"Mediarr"</span>
                         </a>
 

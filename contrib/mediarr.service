@@ -1,0 +1,41 @@
+[Unit]
+Description=Mediarr self-hosted media manager
+Documentation=https://boscovn.github.io/mediarr/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mediarr
+Group=mediarr
+WorkingDirectory=/var/lib/mediarr
+StateDirectory=mediarr
+StateDirectoryMode=0750
+RuntimeDirectory=mediarr
+RuntimeDirectoryMode=0750
+UMask=0027
+
+Environment=RUST_LOG=mediarr=info,topcoat=info,sqlx=warn
+ExecStartPre=/usr/local/bin/mediarr --check-config --config /etc/mediarr/config.toml
+ExecStart=/usr/local/bin/mediarr --config /etc/mediarr/config.toml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Sandboxing (adjust ReadWritePaths to match your media/download directories)
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/var/lib/mediarr /srv/media /srv/downloads
+
+[Install]
+WantedBy=multi-user.target

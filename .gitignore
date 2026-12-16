@@ -1,6 +1,7 @@
 # Rust / Cargo / Topcoat build artifacts
 /target/
 /assets/
+/docs/book/
 **/*.rs.bk
 *.pdb
 

@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::net::SocketAddr;
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
@@ -131,14 +132,62 @@ pub fn bind_unix_listener(
     Ok((listener, guard))
 }
 
-/// Serves the Mediarr Topcoat router on either the configured Unix domain socket or TCP `host:port`.
+/// Resolves when the process receives `SIGINT` (Ctrl+C) or `SIGTERM` (on Unix).
+pub async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::error!(error = %err, "failed to install Ctrl+C signal handler");
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "failed to install SIGTERM signal handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {
+            info!("Received SIGINT, initiating graceful shutdown");
+        }
+        () = terminate => {
+            info!("Received SIGTERM, initiating graceful shutdown");
+        }
+    }
+}
+
+/// Serves the Mediarr Topcoat router on either the configured Unix domain socket or TCP `host:port`,
+/// shutting down gracefully on `SIGINT` / `SIGTERM`.
 pub async fn serve(config: &ServerConfig, router: Router) -> anyhow::Result<()> {
+    serve_until(config, router, shutdown_signal()).await
+}
+
+/// Serves the Mediarr Topcoat router until `shutdown` resolves.
+pub async fn serve_until<F>(
+    config: &ServerConfig,
+    router: Router,
+    shutdown: F,
+) -> anyhow::Result<()>
+where
+    F: Future<Output = ()>,
+{
     if let Some(socket_path) = config.unix_socket_path() {
         #[cfg(unix)]
         {
             let (listener, _guard) = bind_unix_listener(socket_path, config.unix_socket_mode)?;
             info!("Mediarr listening on {}", config.listen_display());
-            topcoat::serve(listener, router)
+            topcoat::serve_until(listener, router, shutdown)
                 .await
                 .context("Topcoat HTTP server exited with error")?;
             return Ok(());
@@ -164,7 +213,7 @@ pub async fn serve(config: &ServerConfig, router: Router) -> anyhow::Result<()> 
         .with_context(|| format!("failed to bind Mediarr on {bind_addr}"))?;
 
     info!("Mediarr listening on http://{bind_addr}");
-    topcoat::serve(listener, router)
+    topcoat::serve_until(listener, router, shutdown)
         .await
         .context("Topcoat HTTP server exited with error")?;
     Ok(())

@@ -1,15 +1,13 @@
 # syntax=docker/dockerfile:1
 
 ARG RUST_VERSION=1-slim-trixie
-ARG TOPCOAT_CLI_VERSION=0.12.1
 ARG TAILWIND_VERSION=v4.2.0
 
 # -----------------------------------------------------------------------------
-# Stage 1: Build toolchain (Rust + Tailwind CSS v4 standalone CLI + topcoat-cli)
+# Stage 1: Build toolchain (Rust + Tailwind CSS v4 standalone CLI)
 # -----------------------------------------------------------------------------
 FROM rust:${RUST_VERSION} AS toolchain
 
-ARG TOPCOAT_CLI_VERSION
 ARG TAILWIND_VERSION
 
 RUN apt-get update \
@@ -33,10 +31,6 @@ RUN case "$(uname -m)" in \
 
 ENV TAILWIND_CLI=/usr/local/bin/tailwindcss
 
-RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    cargo install --locked topcoat-cli --version "${TOPCOAT_CLI_VERSION}"
-
 # -----------------------------------------------------------------------------
 # Stage 2: Compile release binary and bundle hashed Topcoat assets
 # -----------------------------------------------------------------------------
@@ -46,24 +40,20 @@ ARG TARGETARCH
 
 WORKDIR /build
 
-ENV CARGO_PROFILE_RELEASE_LTO=thin \
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
-
 COPY Cargo.toml Cargo.lock build.rs styles.css ./
 COPY migrations ./migrations
 COPY l10n ./l10n
 COPY src ./src
+COPY tools ./tools
 
-# Build release binary, run Topcoat asset bundling beside it, then strip symbols
+# Build release binary + offline asset bundler, bundle hashed assets beside binary
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=mediarr-target-${TARGETARCH},target=/build/target,sharing=locked \
-    cargo build --release --locked \
-    && topcoat asset bundle --release \
-    && mkdir -p /out/app /out/config /out/data \
+    cargo build --release --locked -p mediarr -p bundle-assets \
+    && mkdir -p /out/app/assets /out/config /out/data \
+    && /build/target/release/bundle-assets /build/target/release/mediarr /out/app/assets \
     && cp /build/target/release/mediarr /out/app/mediarr \
-    && cp -r /build/target/release/assets /out/app/assets \
-    && strip /out/app/mediarr \
     && chmod 0755 /out/app /out/app/mediarr /out/config /out/data \
     && chmod -R a+rX,go-w /out/app/assets
 
@@ -71,6 +61,11 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharin
 # Stage 3: Minimal distroless runtime (glibc/libgcc + CA certs, no shell, non-root)
 # -----------------------------------------------------------------------------
 FROM gcr.io/distroless/cc-debian13:nonroot AS runtime
+
+LABEL org.opencontainers.image.title="Mediarr" \
+      org.opencontainers.image.description="Self-hosted media manager and request portal built with Rust and Tokio Topcoat" \
+      org.opencontainers.image.source="https://github.com/boscovn/mediarr" \
+      org.opencontainers.image.licenses="MIT"
 
 WORKDIR /
 
@@ -84,5 +79,8 @@ ENV MEDIARR_CONFIG=/config/config.toml \
 EXPOSE 3000
 
 VOLUME ["/config", "/data"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/app/mediarr", "healthcheck"]
 
 ENTRYPOINT ["/app/mediarr"]

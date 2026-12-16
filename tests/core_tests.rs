@@ -3715,3 +3715,102 @@ async fn prowlarr_timeout_errors_never_leak_internal_url() {
         "Prowlarr timeout error must not leak internal URL/query: {msg}"
     );
 }
+
+#[test]
+fn config_validates_trusted_proxies_and_reports_startup_warnings() {
+    let valid_toml = format!(
+        "{}\n",
+        include_str!("../config.example.toml").replace(
+            "trusted_proxies = []",
+            r#"trusted_proxies = ["127.0.0.1", "::1", "172.16.0.0/12", "fd00::/8"]"#
+        )
+    );
+    let mut cfg = Config::parse_str(&valid_toml).expect("valid trusted_proxies should parse");
+    assert_eq!(cfg.server.trusted_proxies.len(), 4);
+
+    // Default example config triggers warnings for dev qBittorrent password and empty TMDB/Prowlarr keys
+    let warnings = cfg.startup_warnings();
+    assert!(
+        warnings.iter().any(|w| w.contains("adminadmin")),
+        "expected default qBittorrent password warning, got: {warnings:?}"
+    );
+
+    // HTTPS base_url with secure_cookies = false triggers a warning
+    cfg.server.base_url = "https://mediarr.example.com".into();
+    cfg.auth.secure_cookies = false;
+    let warnings = cfg.startup_warnings();
+    assert!(
+        warnings.iter().any(|w| w.contains("secure_cookies")),
+        "expected https/secure_cookies warning, got: {warnings:?}"
+    );
+
+    // Invalid CIDR/IP is rejected
+    let invalid_toml = include_str!("../config.example.toml").replace(
+        "trusted_proxies = []",
+        r#"trusted_proxies = ["not-an-ip"]"#,
+    );
+    let err = Config::parse_str(&invalid_toml).unwrap_err().to_string();
+    assert!(
+        err.contains("server.trusted_proxies"),
+        "expected trusted_proxies validation error, got: {err}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn serve_until_shuts_down_gracefully_and_cleans_unix_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("mediarr-test.sock");
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.server.unix_socket = Some(sock_path.clone());
+    cfg.server.unix_socket_mode = Some(0o660);
+    cfg.metadata.tmdb.api_key = String::new();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.downloads.qbittorrent.url = String::new();
+
+    let server_cfg = cfg.server.clone();
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool).unwrap();
+    let router = mediarr::app::build_router(state, None);
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let handle = tokio::spawn(async move {
+        mediarr::server::serve_until(&server_cfg, router, async {
+            let _ = rx.await;
+        })
+        .await
+    });
+
+    // Wait briefly for the socket to be bound
+    for _ in 0..40 {
+        if sock_path.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(sock_path.exists(), "Unix socket should exist while serving");
+
+    // Probe /healthz over the Unix socket
+    let client = reqwest::Client::builder()
+        .unix_socket(sock_path.as_path())
+        .build()
+        .unwrap();
+    let resp = client.get("http://localhost/healthz").send().await.unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["database"], "ok");
+
+    // Trigger graceful shutdown and verify clean exit + socket removal
+    let _ = tx.send(());
+    handle
+        .await
+        .expect("server task should not panic")
+        .expect("serve_until should exit cleanly");
+    assert!(
+        !sock_path.exists(),
+        "Unix socket should be removed on graceful shutdown"
+    );
+}
+

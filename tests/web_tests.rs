@@ -1362,3 +1362,102 @@ async fn medium_fixes_disabled_status_es_i18n_flash_and_styled_errors() {
 
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn healthz_security_headers_and_styled_403_page_work() {
+    let (base, server_handle) = spawn_test_app().await;
+
+    let jar = Arc::new(Jar::default());
+    let client = reqwest::Client::builder()
+        .cookie_provider(jar)
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    // 1. Unauthenticated GET /healthz returns 200 JSON + security headers
+    let health_resp = client.get(format!("{base}/healthz")).send().await.unwrap();
+    assert_eq!(health_resp.status(), StatusCode::OK);
+    assert_eq!(
+        health_resp
+            .headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        health_resp
+            .headers()
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    assert_eq!(
+        health_resp
+            .headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("strict-origin-when-cross-origin")
+    );
+    assert!(
+        health_resp.headers().contains_key("permissions-policy"),
+        "expected Permissions-Policy header"
+    );
+    let health_json: serde_json::Value = health_resp.json().await.unwrap();
+    assert_eq!(health_json["status"], "ok");
+    assert_eq!(health_json["database"], "ok");
+    assert_eq!(health_json["version"], env!("CARGO_PKG_VERSION"));
+
+    // 2. Register first user (admin), then log out and register second user (member)
+    let _ = client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "first@test.local"),
+            ("username", "firstadmin"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    let _ = client
+        .post(format!("{base}/logout"))
+        .header("Origin", &base)
+        .send()
+        .await
+        .unwrap();
+    let member_reg = client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "member@test.local"),
+            ("username", "regularuser"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(member_reg.status(), StatusCode::SEE_OTHER);
+
+    // 3. Regular user hitting /admin/users receives a styled localized 403 HTML page
+    let forbidden_resp = client
+        .get(format!("{base}/admin/users"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden_resp.status(), StatusCode::FORBIDDEN);
+    assert!(
+        forbidden_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("text/html"),
+        "403 should render styled HTML"
+    );
+    let body = forbidden_resp.text().await.unwrap();
+    assert!(body.contains("HTTP 403"), "expected HTTP 403 badge");
+    assert!(body.contains("Access Denied"), "expected English 403 heading");
+
+    server_handle.abort();
+}
+

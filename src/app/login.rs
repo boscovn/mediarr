@@ -50,9 +50,11 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 </div>
 
                 <div class="space-y-1.5 text-center">
-                    <div class="mx-auto mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-zinc-100 text-sm font-semibold text-zinc-950">
-                        "M"
-                    </div>
+                    <img
+                        src="/favicon.ico"
+                        alt="Mediarr"
+                        class="mx-auto mb-3 h-10 w-10 rounded-xl"
+                    >
                     <h1 class="text-xl font-semibold tracking-tight text-zinc-50">"Mediarr"</h1>
                     <p class="text-sm text-zinc-400">(t!(login_subtitle))</p>
                 </div>

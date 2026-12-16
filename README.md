@@ -1,8 +1,23 @@
+<p align="center">
+  <img src="docs/src/images/logo-banner.jpg" alt="Mediarr" width="600" />
+</p>
+
 # Mediarr
 
 A self-hosted, single-binary Rust alternative to [MediaManager](https://github.com/maxdorninger/MediaManager) built with [Tokio Topcoat](https://github.com/tokio-rs/topcoat) (SSR + zero-Wasm reactivity), SQLite (`sqlx`), and Tailwind CSS v4.
 
-## Iteration 1 Features
+> **Project Status & Inspiration**
+>
+> Mediarr is directly inspired by **[MediaManager](https://github.com/maxdorninger/MediaManager)**, and stands on the shoulders of the original self-hosted media stack: **[Radarr](https://radarr.video/)**, **[Sonarr](https://sonarr.tv/)**, and **[Seerr](https://docs.seerr.dev/) / [Overseerr](https://overseerr.dev/) / [Jellyseerr](https://docs.jellyseerr.dev/)**.
+>
+> **Fair warning:** Mediarr is **vibecoded (AI-assisted)** and **less mature and less stable** than MediaManager or the classic `*arr` stack. If you want a battle-tested setup, use those projects!
+>
+> Mediarr exists to explore a smaller, simpler-to-deploy take on the same idea:
+> - **Written in Rust** — compiles to a single native binary with a tiny memory and CPU footprint.
+> - **Embedded SQLite instead of PostgreSQL** — zero external database server to provision, tune, or back up.
+> - **Server-Side Rendered (SSR) web UI** — built with Tokio Topcoat and Tailwind CSS v4 (no SPA build pipeline or separate frontend service) to keep deployment minimal and lightweight.
+
+## Features
 
 - **Declarative `config.toml` configuration** (no arr-style UI config drift)
 - **Embedded SQLite (`sqlx`)** with WAL mode and automatic migrations
@@ -22,7 +37,26 @@ A self-hosted, single-binary Rust alternative to [MediaManager](https://github.c
 - **Jellyfin library notifications**: declarative `[notifications.jellyfin]` integration that automatically notifies Jellyfin when movies or TV episodes finish importing (targeted `POST /Library/Media/Updated` with optional Docker/remote path prefix mapping, or full `POST /Library/Refresh` mode; supports TCP or Kestrel Unix domain sockets), plus `/admin/status` health checks and a manual refresh button
 - **Unix Domain Socket (UDS) support**: listen on a local Unix domain socket instead of a TCP port (`[server].unix_socket` + optional `unix_socket_mode`), and connect to self-hosted integrations over UDS (Jellyfin, ntfy, Authelia/OIDC, Prowlarr, qBittorrent)
 
-## Getting Started (NixOS + `devenv.sh`)
+## Installation & Documentation
+
+Full deployment, configuration, and operations guides live in the [mdBook documentation](docs/src/SUMMARY.md) (published via GitHub Pages at `https://boscovn.github.io/mediarr/`).
+
+- **Docker / GHCR**: Multi-arch distroless image (`ghcr.io/boscovn/mediarr:latest`) with built-in `HEALTHCHECK` — see [Docker & Compose](docs/src/installation/docker.md).
+- **NixOS & Flakes**: Self-contained `flake.nix` with offline-bundled assets and a hardened `services.mediarr` module — see [NixOS & Flakes](docs/src/installation/nixos.md).
+- **Linux Binary & Systemd**: Pre-built `x86_64` and `aarch64` tarballs on [GitHub Releases](https://github.com/boscovn/mediarr/releases) plus ready-to-use templates in [`contrib/`](contrib/) (`mediarr.service`, `caddy.Caddyfile`, `nginx.conf`) — see [Linux Binary & Systemd](docs/src/installation/binary.md).
+
+### CLI & Healthcheck
+
+```bash
+mediarr --config /etc/mediarr/config.toml   # start server (or set MEDIARR_CONFIG)
+mediarr --check-config                      # validate config.toml and print warnings
+mediarr healthcheck                         # probe GET /healthz (TCP or UDS) and exit 0/1
+mediarr --version                           # print version
+```
+
+Mediarr exposes an unauthenticated `GET /healthz` endpoint returning JSON (`200 OK` / `503 Service Unavailable`) and handles `SIGINT`/`SIGTERM` with coordinated HTTP + background worker shutdown.
+
+## Development (NixOS + `devenv.sh`)
 
 ```bash
 # 1. Enter the NixOS dev environment (provides Rust, Tailwind CSS v4, SQLite, OpenSSL, pkg-config)
@@ -179,6 +213,16 @@ client_secret = "YOUR_CLIENT_SECRET"
 ```
 
 `[indexers.prowlarr]` and `[downloads.qbittorrent]` also accept `unix_socket` (or `unix://` URLs) if exposed via Kestrel or a local socket bridge (`socat`); Prowlarr automatically uses standard TCP/HTTPS when a download link redirects to an external tracker.
+
+## Contributing
+
+Contributions, bug reports, and ideas are welcome — including AI-assisted / vibecoded PRs — as long as they stay small, verified, and easy to review. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+
+## Credits & Acknowledgements
+
+- **[MediaManager](https://github.com/maxdorninger/MediaManager)** — the primary inspiration for Mediarr's unified, declarative, config-driven approach to self-hosted media management.
+- **[Radarr](https://radarr.video/)**, **[Sonarr](https://sonarr.tv/)**, and **[Seerr](https://docs.seerr.dev/) / [Overseerr](https://overseerr.dev/) / [Jellyseerr](https://docs.jellyseerr.dev/)** — the original ecosystem that pioneered automated media requests, release grabbing, and library management.
+- **[Prowlarr](https://prowlarr.com/)**, **[qBittorrent](https://www.qbittorrent.org/)**, **[TMDB](https://www.themoviedb.org/)**, **[Jellyfin](https://jellyfin.org/)**, and **[Tokio Topcoat](https://github.com/tokio-rs/topcoat)** — the tools and frameworks that make Mediarr possible.
 
 ## License
 

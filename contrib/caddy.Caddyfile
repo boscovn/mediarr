@@ -1,0 +1,28 @@
+# Example Caddy v2 configuration for Mediarr.
+# Pair with:
+#   [server]
+#   base_url = "https://mediarr.example.com"
+#   trusted_proxies = ["127.0.0.1", "::1"]
+#
+#   [auth]
+#   secure_cookies = true
+
+# --- Option A: Reverse proxy over local TCP ---
+mediarr.example.com {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:3000 {
+        # Flush Topcoat NDJSON runtime responses immediately
+        flush_interval -1
+    }
+}
+
+# --- Option B: Reverse proxy over a Unix domain socket ---
+# Pair with `[server].unix_socket = "/run/mediarr/mediarr.sock"` and
+# `unix_socket_mode = "0660"` (add the `caddy` user to the `mediarr` group).
+#
+# mediarr.example.com {
+#     encode zstd gzip
+#     reverse_proxy unix//run/mediarr/mediarr.sock {
+#         flush_interval -1
+#     }
+# }
