@@ -57,21 +57,31 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             active: "admin-users",
             <div class="space-y-6">
                 <div>
-                    <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">(t!(nav_users))</h1>
-                    <p class="mt-1 text-sm text-zinc-400">
-                        (t!(admin_users_subtitle))
-                    </p>
+                    <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">
+                        (t!(nav_users))
+                    </h1>
+                    <p class="mt-1 text-sm text-zinc-400">(t!(admin_users_subtitle))</p>
                 </div>
 
                 if let Some(ref fl) = flash {
                     alert_box(kind: fl.kind.as_str(), message: &fl.message)
                 }
 
-                <section class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5">
-                    <h2 class="text-sm font-semibold text-zinc-100">(t!(admin_users_create_heading))</h2>
-                    <form method="POST" action=(href!(create)) class="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-4">
+                <section
+                    class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5"
+                >
+                    <h2 class="text-sm font-semibold text-zinc-100">
+                        (t!(admin_users_create_heading))
+                    </h2>
+                    <form
+                        method="POST"
+                        action=(href!(create))
+                        class="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-4"
+                    >
                         <div>
-                            <label for="admin-create-email" class="sr-only">(t!(register_email))</label>
+                            <label for="admin-create-email" class="sr-only">
+                                (t!(register_email))
+                            </label>
                             <input
                                 id="admin-create-email"
                                 type="email"
@@ -83,7 +93,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             >
                         </div>
                         <div>
-                            <label for="admin-create-username" class="sr-only">(t!(register_username))</label>
+                            <label for="admin-create-username" class="sr-only">
+                                (t!(register_username))
+                            </label>
                             <input
                                 id="admin-create-username"
                                 type="text"
@@ -95,7 +107,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             >
                         </div>
                         <div>
-                            <label for="admin-create-password" class="sr-only">(t!(register_password))</label>
+                            <label for="admin-create-password" class="sr-only">
+                                (t!(register_password))
+                            </label>
                             <input
                                 id="admin-create-password"
                                 type="password"
@@ -131,17 +145,25 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             >
                                 <div class="order-1 min-w-0">
                                     <div class="flex flex-wrap items-center gap-2">
-                                        <span class="truncate font-medium text-zinc-100">(&u.username)</span>
+                                        <span class="truncate font-medium text-zinc-100">
+                                            (&u.username)
+                                        </span>
                                         if u.is_oidc_linked() {
-                                            <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase text-zinc-300">
+                                            <span
+                                                class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase text-zinc-300"
+                                            >
                                                 "OIDC"
                                             </span>
                                         }
                                     </div>
-                                    <div class="truncate text-xs text-zinc-500">(&u.email)</div>
+                                    <div class="truncate text-xs text-zinc-500">
+                                        (&u.email)
+                                    </div>
                                 </div>
 
-                                <div class="order-2 shrink-0 justify-self-end text-right lg:order-3">
+                                <div
+                                    class="order-2 shrink-0 justify-self-end text-right lg:order-3"
+                                >
                                     if u.id != admin.id {
                                         <form method="POST" action=(href!(delete))>
                                             <input type="hidden" name="user_id" value=(u.id)>
@@ -153,13 +175,19 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                             </button>
                                         </form>
                                     } else {
-                                        <span class="font-mono text-xs text-zinc-500">(t!(admin_users_you))</span>
+                                        <span class="font-mono text-xs text-zinc-500">
+                                            (t!(admin_users_you))
+                                        </span>
                                     }
                                 </div>
 
                                 <div class="col-span-2 order-3 lg:col-span-1 lg:order-2">
                                     let is_self = u.id == admin.id;
-                                    <form method="POST" action=(href!(update)) class="flex flex-wrap items-center gap-x-4 gap-y-2.5">
+                                    <form
+                                        method="POST"
+                                        action=(href!(update))
+                                        class="flex flex-wrap items-center gap-x-4 gap-y-2.5"
+                                    >
                                         <input type="hidden" name="user_id" value=(u.id)>
                                         if is_self {
                                             <input type="hidden" name="role" value=(&u.role)>
@@ -169,15 +197,20 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                             disabled=(is_self)
                                             class=(class!(
                                                 "h-8 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 text-xs outline-none focus:border-zinc-600",
-                                                "cursor-not-allowed text-zinc-500 opacity-60" if is_self
-                                                else "text-zinc-100"
+                                                "cursor-not-allowed text-zinc-500 opacity-60" if is_self else "text-zinc-100",
                                             ))
                                         >
-                                            <option value="user" selected=(u.role == "user")>(t!(admin_users_role_user))</option>
-                                            <option value="admin" selected=(u.role == "admin")>(t!(role_admin))</option>
+                                            <option value="user" selected=(u.role == "user")>
+                                                (t!(admin_users_role_user))
+                                            </option>
+                                            <option value="admin" selected=(u.role == "admin")>
+                                                (t!(role_admin))
+                                            </option>
                                         </select>
 
-                                        <label class="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300">
+                                        <label
+                                            class="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300"
+                                        >
                                             <input
                                                 type="checkbox"
                                                 name="auto_approve_movies"
@@ -188,7 +221,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                             (t!(admin_users_auto_movies))
                                         </label>
 
-                                        <label class="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300">
+                                        <label
+                                            class="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300"
+                                        >
                                             <input
                                                 type="checkbox"
                                                 name="auto_approve_tv"

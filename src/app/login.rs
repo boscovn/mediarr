@@ -46,11 +46,13 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         .into_owned();
 
     Ok(view! {
-        <div class="flex min-h-screen items-center justify-center bg-zinc-950 px-4 py-12">
-            <div class="w-full max-w-sm space-y-6 rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-8">
-                <div class="flex justify-end">
-                    locale_switcher()
-                </div>
+        <div
+            class="flex min-h-screen items-center justify-center bg-zinc-950 px-4 py-12"
+        >
+            <div
+                class="w-full max-w-sm space-y-6 rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-8"
+            >
+                <div class="flex justify-end">locale_switcher()</div>
 
                 <div class="space-y-1.5 text-center">
                     <img
@@ -58,7 +60,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         alt="Mediarr"
                         class="mx-auto mb-3 h-10 w-10 rounded-xl"
                     >
-                    <h1 class="text-xl font-semibold tracking-tight text-zinc-50">"Mediarr"</h1>
+                    <h1 class="text-xl font-semibold tracking-tight text-zinc-50">
+                        "Mediarr"
+                    </h1>
                     <p class="text-sm text-zinc-400">(t!(login_subtitle))</p>
                 </div>
 
@@ -67,10 +71,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 }
 
                 if local_enabled && user_count == 0 && !oidc_enabled {
-                    alert_box(
-                        kind: "info",
-                        message: &first_time_msg,
-                    )
+                    alert_box(kind: "info", message: &first_time_msg)
                 }
 
                 if oidc_enabled {
@@ -85,7 +86,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 if oidc_enabled && local_enabled {
                     <div class="relative flex items-center py-1">
                         <div class="flex-grow border-t border-zinc-800"></div>
-                        <span class="mx-3 shrink text-xs text-zinc-500">(t!(login_or))</span>
+                        <span class="mx-3 shrink text-xs text-zinc-500">
+                            (t!(login_or))
+                        </span>
                         <div class="flex-grow border-t border-zinc-800"></div>
                     </div>
                 }
@@ -93,7 +96,10 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 if local_enabled {
                     <form method="POST" action=(href!(submit)) class="space-y-4">
                         <div>
-                            <label for="login-identifier" class="block text-xs font-medium text-zinc-400">
+                            <label
+                                for="login-identifier"
+                                class="block text-xs font-medium text-zinc-400"
+                            >
                                 (t!(login_identifier))
                             </label>
                             <input
@@ -107,7 +113,10 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             >
                         </div>
                         <div>
-                            <label for="login-password" class="block text-xs font-medium text-zinc-400">
+                            <label
+                                for="login-password"
+                                class="block text-xs font-medium text-zinc-400"
+                            >
                                 (t!(login_password))
                             </label>
                             <input
@@ -130,9 +139,17 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
                 if show_register {
                     <p class="text-center text-xs text-zinc-400">
-                        (t!(login_need_account)) " "
-                        <a href=(href!(crate::app::register::page)) class="font-medium text-zinc-100 hover:underline">
-                            if user_count == 0 { (t!(login_create_admin)) } else { (t!(login_register)) }
+                        (t!(login_need_account))
+                        " "
+                        <a
+                            href=(href!(crate::app::register::page))
+                            class="font-medium text-zinc-100 hover:underline"
+                        >
+                            if user_count == 0 {
+                                (t!(login_create_admin))
+                            } else {
+                                (t!(login_register))
+                            }
                         </a>
                     </p>
                 }

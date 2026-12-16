@@ -34,8 +34,13 @@ pub async fn locale_switcher(cx: &Cx) -> Result<impl View> {
             aria-label=(label)
         >
             for opt in SUPPORTED_UI_LOCALES {
-                let is_active = active == opt.code || active.starts_with(&format!("{}-", opt.code));
-                <form method="POST" action=(href!(crate::app::locale::switch)) class="inline">
+                let is_active = active == opt.code
+                    || active.starts_with(&format!("{}-", opt.code));
+                <form
+                    method="POST"
+                    action=(href!(crate::app::locale::switch))
+                    class="inline"
+                >
                     <input type="hidden" name="locale" value=(opt.code)>
                     <input type="hidden" name="redirect" value=(&redirect_to)>
                     <button
@@ -43,8 +48,7 @@ pub async fn locale_switcher(cx: &Cx) -> Result<impl View> {
                         title=(opt.native_name)
                         class=(class!(
                             "rounded-md px-2 py-1 font-mono text-[11px] font-medium transition",
-                            "bg-zinc-100 text-zinc-950" if is_active
-                            else "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                            "bg-zinc-100 text-zinc-950" if is_active else "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100",
                         ))
                     >
                         (opt.short_label)
@@ -110,7 +114,12 @@ pub async fn status_badge(cx: &Cx, status: &str) -> Result<impl View> {
     };
 
     Ok(view! {
-        <span class=(class!("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 backdrop-blur-md", pill_tone))>
+        <span
+            class=(class!(
+                "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 backdrop-blur-md",
+                pill_tone,
+            ))
+        >
             <span class=(class!("h-1.5 w-1.5 rounded-full", dot_tone))></span>
             (label)
         </span>
@@ -125,22 +134,30 @@ pub async fn detected_audio_badges(cx: &Cx, audio: &DetectedAudio) -> Result<imp
 
     Ok(view! {
         for lang in &audio.languages {
-            <span class="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-indigo-300">
+            <span
+                class="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-indigo-300"
+            >
                 (short_badge_code(lang))
             </span>
         }
         if audio.is_dual {
-            <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-emerald-300">
+            <span
+                class="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-emerald-300"
+            >
                 (&dual_label)
             </span>
         }
         if audio.is_multi {
-            <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-emerald-300">
+            <span
+                class="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-emerald-300"
+            >
                 (&multi_label)
             </span>
         }
         if audio.is_vose {
-            <span class="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-amber-300">
+            <span
+                class="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-amber-300"
+            >
                 (&vose_label)
             </span>
         }
@@ -203,17 +220,20 @@ pub async fn language_override_panel(
 
     Ok(view! {
         <section class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5">
-            <div class="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-800/80 pb-3">
+            <div
+                class="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-800/80 pb-3"
+            >
                 <div>
                     <div class="flex flex-wrap items-center gap-2">
                         <h2 class="text-sm font-semibold text-zinc-100">
                             (t!(lang_panel_title))
                         </h2>
-                        <span class=(class!(
-                            "rounded-full px-2 py-0.5 text-[11px] font-medium ring-1",
-                            "bg-amber-500/12 text-amber-300 ring-amber-500/25" if is_custom
-                            else "bg-zinc-800 text-zinc-400 ring-zinc-700"
-                        ))>
+                        <span
+                            class=(class!(
+                                "rounded-full px-2 py-0.5 text-[11px] font-medium ring-1",
+                                "bg-amber-500/12 text-amber-300 ring-amber-500/25" if is_custom else "bg-zinc-800 text-zinc-400 ring-zinc-700",
+                            ))
+                        >
                             if is_custom {
                                 (t!(lang_source_override))
                             } else {
@@ -221,21 +241,25 @@ pub async fn language_override_panel(
                             }
                         </span>
                     </div>
-                    <p class="mt-1 text-xs text-zinc-400">
-                        (t!(lang_panel_hint))
-                    </p>
+                    <p class="mt-1 text-xs text-zinc-400">(t!(lang_panel_hint))</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5 text-xs text-zinc-300">
-                    <span class="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 font-mono text-[11px] text-zinc-200">
+                    <span
+                        class="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 font-mono text-[11px] text-zinc-200"
+                    >
                         (effective_summary)
                     </span>
                     if effective.prefer_dual_audio {
-                        <span class="rounded-md bg-emerald-500/12 px-2 py-1 text-[11px] font-medium text-emerald-300">
+                        <span
+                            class="rounded-md bg-emerald-500/12 px-2 py-1 text-[11px] font-medium text-emerald-300"
+                        >
                             (t!(lang_dual_badge))
                         </span>
                     }
                     if effective.strict {
-                        <span class="rounded-md bg-rose-500/12 px-2 py-1 text-[11px] font-medium text-rose-300">
+                        <span
+                            class="rounded-md bg-rose-500/12 px-2 py-1 text-[11px] font-medium text-rose-300"
+                        >
                             (t!(lang_strict_badge))
                         </span>
                     }
@@ -245,7 +269,10 @@ pub async fn language_override_panel(
             <form method="POST" action=(action) class="mt-4 space-y-4">
                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     <div class="min-w-0">
-                        <label for="lang-priority-1" class="block text-[11px] font-medium text-zinc-400">
+                        <label
+                            for="lang-priority-1"
+                            class="block text-[11px] font-medium text-zinc-400"
+                        >
                             (t!(lang_priority_1))
                         </label>
                         <select
@@ -254,13 +281,18 @@ pub async fn language_override_panel(
                             class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 pl-2.5 pr-8 text-xs text-zinc-100 text-ellipsis outline-none focus:border-zinc-600"
                         >
                             for (code, label) in &options {
-                                <option value=(*code) selected=(slot_1 == *code)>(label)</option>
+                                <option value=(*code) selected=(slot_1 == *code)>
+                                    (label)
+                                </option>
                             }
                         </select>
                     </div>
 
                     <div class="min-w-0">
-                        <label for="lang-priority-2" class="block text-[11px] font-medium text-zinc-400">
+                        <label
+                            for="lang-priority-2"
+                            class="block text-[11px] font-medium text-zinc-400"
+                        >
                             (t!(lang_priority_2))
                         </label>
                         <select
@@ -268,15 +300,22 @@ pub async fn language_override_panel(
                             name="lang_2"
                             class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 pl-2.5 pr-8 text-xs text-zinc-100 text-ellipsis outline-none focus:border-zinc-600"
                         >
-                            <option value="" selected=(slot_2.is_empty())>(t!(lang_none_option))</option>
+                            <option value="" selected=(slot_2.is_empty())>
+                                (t!(lang_none_option))
+                            </option>
                             for (code, label) in &options {
-                                <option value=(*code) selected=(slot_2 == *code)>(label)</option>
+                                <option value=(*code) selected=(slot_2 == *code)>
+                                    (label)
+                                </option>
                             }
                         </select>
                     </div>
 
                     <div class="min-w-0">
-                        <label for="lang-priority-3" class="block text-[11px] font-medium text-zinc-400">
+                        <label
+                            for="lang-priority-3"
+                            class="block text-[11px] font-medium text-zinc-400"
+                        >
                             (t!(lang_priority_3))
                         </label>
                         <select
@@ -284,15 +323,22 @@ pub async fn language_override_panel(
                             name="lang_3"
                             class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 pl-2.5 pr-8 text-xs text-zinc-100 text-ellipsis outline-none focus:border-zinc-600"
                         >
-                            <option value="" selected=(slot_3.is_empty())>(t!(lang_none_option))</option>
+                            <option value="" selected=(slot_3.is_empty())>
+                                (t!(lang_none_option))
+                            </option>
                             for (code, label) in &options {
-                                <option value=(*code) selected=(slot_3 == *code)>(label)</option>
+                                <option value=(*code) selected=(slot_3 == *code)>
+                                    (label)
+                                </option>
                             }
                         </select>
                     </div>
 
                     <div class="min-w-0">
-                        <label for="lang-prefer-dual" class="block text-[11px] font-medium text-zinc-400">
+                        <label
+                            for="lang-prefer-dual"
+                            class="block text-[11px] font-medium text-zinc-400"
+                        >
                             (t!(lang_dual_option))
                         </label>
                         <select
@@ -300,14 +346,23 @@ pub async fn language_override_panel(
                             name="prefer_dual_audio"
                             class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 pl-2.5 pr-8 text-xs text-zinc-100 text-ellipsis outline-none focus:border-zinc-600"
                         >
-                            <option value="inherit" selected=(dual_val == "inherit")>(t!(lang_inherit_default))</option>
-                            <option value="true" selected=(dual_val == "true")>(t!(lang_enabled))</option>
-                            <option value="false" selected=(dual_val == "false")>(t!(lang_disabled))</option>
+                            <option value="inherit" selected=(dual_val == "inherit")>
+                                (t!(lang_inherit_default))
+                            </option>
+                            <option value="true" selected=(dual_val == "true")>
+                                (t!(lang_enabled))
+                            </option>
+                            <option value="false" selected=(dual_val == "false")>
+                                (t!(lang_disabled))
+                            </option>
                         </select>
                     </div>
 
                     <div class="min-w-0">
-                        <label for="lang-reject-unlisted" class="block text-[11px] font-medium text-zinc-400">
+                        <label
+                            for="lang-reject-unlisted"
+                            class="block text-[11px] font-medium text-zinc-400"
+                        >
                             (t!(lang_strict_option))
                         </label>
                         <select
@@ -315,9 +370,15 @@ pub async fn language_override_panel(
                             name="strict_languages"
                             class="mt-1.5 h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 pl-2.5 pr-8 text-xs text-zinc-100 text-ellipsis outline-none focus:border-zinc-600"
                         >
-                            <option value="inherit" selected=(strict_val == "inherit")>(t!(lang_inherit_default))</option>
-                            <option value="true" selected=(strict_val == "true")>(t!(lang_strict_on))</option>
-                            <option value="false" selected=(strict_val == "false")>(t!(lang_strict_off))</option>
+                            <option value="inherit" selected=(strict_val == "inherit")>
+                                (t!(lang_inherit_default))
+                            </option>
+                            <option value="true" selected=(strict_val == "true")>
+                                (t!(lang_strict_on))
+                            </option>
+                            <option value="false" selected=(strict_val == "false")>
+                                (t!(lang_strict_off))
+                            </option>
                         </select>
                     </div>
                 </div>
@@ -358,12 +419,12 @@ pub async fn media_card(
     let detail_href = match item.kind {
         MediaKind::Movie => href!(
             crate::app::movie::tmdb_id::page,
-            crate::app::movie::tmdb_id::tmdb_id: item.tmdb_id
+            crate::app::movie::tmdb_id::tmdb_id: item.tmdb_id,
         )
         .resolve(cx),
         MediaKind::Tv => href!(
             crate::app::tv::tmdb_id::page,
-            crate::app::tv::tmdb_id::tmdb_id: item.tmdb_id
+            crate::app::tv::tmdb_id::tmdb_id: item.tmdb_id,
         )
         .resolve(cx),
     };
@@ -373,11 +434,10 @@ pub async fn media_card(
     };
 
     Ok(view! {
-        <a
-            href=(detail_href)
-            class="group flex flex-col focus:outline-none"
-        >
-            <div class="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-zinc-900 ring-1 ring-white/[0.08] transition duration-200 group-hover:ring-white/25">
+        <a href=(detail_href) class="group flex flex-col focus:outline-none">
+            <div
+                class="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-zinc-900 ring-1 ring-white/[0.08] transition duration-200 group-hover:ring-white/25"
+            >
                 if let Some(url) = poster {
                     <img
                         src=(url)
@@ -386,24 +446,28 @@ pub async fn media_card(
                         class="h-full w-full object-cover transition duration-300 ease-out group-hover:scale-[1.03]"
                     >
                 } else {
-                    <div class="flex h-full w-full flex-col items-center justify-center gap-2 text-zinc-600">
+                    <div
+                        class="flex h-full w-full flex-col items-center justify-center gap-2 text-zinc-600"
+                    >
                         <span class="block h-5 w-5">icon(data: lucide::FILM)</span>
                         <span class="text-xs">(t!(media_no_poster))</span>
                     </div>
                 }
 
                 if let Some(st) = local_status {
-                    <div class="absolute right-2 top-2">
-                        status_badge(status: st)
-                    </div>
+                    <div class="absolute right-2 top-2">status_badge(status: st)</div>
                 }
             </div>
 
             <div class="mt-2 space-y-0.5">
-                <h3 class="line-clamp-1 text-[13px] font-medium text-zinc-100 transition group-hover:text-white">
+                <h3
+                    class="line-clamp-1 text-[13px] font-medium text-zinc-100 transition group-hover:text-white"
+                >
                     (&item.title)
                 </h3>
-                <div class="flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-zinc-500">
+                <div
+                    class="flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-zinc-500"
+                >
                     if let Some(y) = item.year {
                         <span>(y)</span>
                     } else {
@@ -413,7 +477,9 @@ pub async fn media_card(
                     <span class="font-sans">(kind_label)</span>
                     if item.vote_average > 0.0 {
                         <span>"·"</span>
-                        <span class="text-zinc-400">(format!("★ {:.1}", item.vote_average))</span>
+                        <span class="text-zinc-400">
+                            (format!("★ {:.1}", item.vote_average))
+                        </span>
                     }
                 </div>
             </div>
@@ -447,16 +513,15 @@ pub async fn app_shell(
     let sidebar_link = move |key: &str| {
         class!(
             "flex items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-sm transition",
-            "bg-zinc-900 font-medium text-zinc-50 ring-1 ring-white/[0.06]" if active == key
-            else "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-100"
+            "bg-zinc-900 font-medium text-zinc-50 ring-1 ring-white/[0.06]" if active
+                == key else "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-100",
         )
     };
 
     let mobile_link = move |key: &str| {
         class!(
             "inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition",
-            "bg-zinc-800 text-zinc-50" if active == key
-            else "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+            "bg-zinc-800 text-zinc-50" if active == key else "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100",
         )
     };
 
@@ -464,15 +529,24 @@ pub async fn app_shell(
 
     Ok(view! {
         <div class="flex min-h-screen bg-zinc-950 text-zinc-200">
-            <aside class="sticky top-0 hidden h-screen w-56 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950 md:flex lg:w-60">
-                <div class="flex h-14 items-center justify-between border-b border-zinc-800/80 px-4">
-                    <a href=(href!(crate::app::discover)) class="group flex items-center gap-2.5">
+            <aside
+                class="sticky top-0 hidden h-screen w-56 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950 md:flex lg:w-60"
+            >
+                <div
+                    class="flex h-14 items-center justify-between border-b border-zinc-800/80 px-4"
+                >
+                    <a
+                        href=(href!(crate::app::discover))
+                        class="group flex items-center gap-2.5"
+                    >
                         <img
                             src="/favicon.ico"
                             alt="Mediarr"
                             class="h-7 w-7 rounded-md transition group-hover:brightness-110"
                         >
-                        <span class="text-[15px] font-semibold tracking-tight text-zinc-50">
+                        <span
+                            class="text-[15px] font-semibold tracking-tight text-zinc-50"
+                        >
                             "Mediarr"
                         </span>
                     </a>
@@ -480,44 +554,76 @@ pub async fn app_shell(
 
                 <nav class="flex-1 space-y-6 overflow-y-auto px-3 py-4">
                     <div class="space-y-0.5">
-                        <a href=(href!(crate::app::discover)) class=(sidebar_link("discover"))>
+                        <a
+                            href=(href!(crate::app::discover))
+                            class=(sidebar_link("discover"))
+                        >
                             <span class="flex items-center gap-2.5">
-                                <span class="block h-4 w-4 shrink-0">icon(data: lucide::COMPASS)</span>
+                                <span class="block h-4 w-4 shrink-0">
+                                    icon(data: lucide::COMPASS)
+                                </span>
                                 <span>(t!(nav_discover))</span>
                             </span>
                         </a>
-                        <a href=(href!(crate::app::movie::page)) class=(sidebar_link("movies"))>
+                        <a
+                            href=(href!(crate::app::movie::page))
+                            class=(sidebar_link("movies"))
+                        >
                             <span class="flex items-center gap-2.5">
-                                <span class="block h-4 w-4 shrink-0">icon(data: lucide::FILM)</span>
+                                <span class="block h-4 w-4 shrink-0">
+                                    icon(data: lucide::FILM)
+                                </span>
                                 <span>(t!(nav_movies))</span>
                             </span>
                         </a>
-                        <a href=(href!(crate::app::tv::page)) class=(sidebar_link("tv"))>
+                        <a
+                            href=(href!(crate::app::tv::page))
+                            class=(sidebar_link("tv"))
+                        >
                             <span class="flex items-center gap-2.5">
-                                <span class="block h-4 w-4 shrink-0">icon(data: lucide::TV)</span>
+                                <span class="block h-4 w-4 shrink-0">
+                                    icon(data: lucide::TV)
+                                </span>
                                 <span>(t!(nav_tv))</span>
                             </span>
                         </a>
-                        <a href=(href!(crate::app::library::page)) class=(sidebar_link("library"))>
+                        <a
+                            href=(href!(crate::app::library::page))
+                            class=(sidebar_link("library"))
+                        >
                             <span class="flex items-center gap-2.5">
-                                <span class="block h-4 w-4 shrink-0">icon(data: lucide::LIBRARY)</span>
+                                <span class="block h-4 w-4 shrink-0">
+                                    icon(data: lucide::LIBRARY)
+                                </span>
                                 <span>(t!(nav_library))</span>
                             </span>
                         </a>
-                        <a href=(href!(crate::app::requests::page)) class=(sidebar_link("requests"))>
+                        <a
+                            href=(href!(crate::app::requests::page))
+                            class=(sidebar_link("requests"))
+                        >
                             <span class="flex items-center gap-2.5">
-                                <span class="block h-4 w-4 shrink-0">icon(data: lucide::INBOX)</span>
+                                <span class="block h-4 w-4 shrink-0">
+                                    icon(data: lucide::INBOX)
+                                </span>
                                 <span>(t!(nav_requests))</span>
                             </span>
                             if pending_count > 0 {
-                                <span class="rounded-full bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-zinc-950">
+                                <span
+                                    class="rounded-full bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-zinc-950"
+                                >
                                     (pending_count)
                                 </span>
                             }
                         </a>
-                        <a href=(href!(crate::app::activity::page)) class=(sidebar_link("activity"))>
+                        <a
+                            href=(href!(crate::app::activity::page))
+                            class=(sidebar_link("activity"))
+                        >
                             <span class="flex items-center gap-2.5">
-                                <span class="block h-4 w-4 shrink-0">icon(data: lucide::ACTIVITY)</span>
+                                <span class="block h-4 w-4 shrink-0">
+                                    icon(data: lucide::ACTIVITY)
+                                </span>
                                 <span>(t!(nav_activity))</span>
                             </span>
                         </a>
@@ -525,19 +631,31 @@ pub async fn app_shell(
 
                     if user.is_admin() {
                         <div class="space-y-1">
-                            <div class="px-2.5 pb-1 text-[11px] font-medium tracking-wide text-zinc-500">
+                            <div
+                                class="px-2.5 pb-1 text-[11px] font-medium tracking-wide text-zinc-500"
+                            >
                                 (t!(nav_admin))
                             </div>
                             <div class="space-y-0.5">
-                                <a href=(href!(crate::app::admin::users::page)) class=(sidebar_link("admin-users"))>
+                                <a
+                                    href=(href!(crate::app::admin::users::page))
+                                    class=(sidebar_link("admin-users"))
+                                >
                                     <span class="flex items-center gap-2.5">
-                                        <span class="block h-4 w-4 shrink-0">icon(data: lucide::USERS)</span>
+                                        <span class="block h-4 w-4 shrink-0">
+                                            icon(data: lucide::USERS)
+                                        </span>
                                         <span>(t!(nav_users))</span>
                                     </span>
                                 </a>
-                                <a href=(href!(crate::app::admin::status::page)) class=(sidebar_link("admin-status"))>
+                                <a
+                                    href=(href!(crate::app::admin::status::page))
+                                    class=(sidebar_link("admin-status"))
+                                >
                                     <span class="flex items-center gap-2.5">
-                                        <span class="block h-4 w-4 shrink-0">icon(data: lucide::SERVER)</span>
+                                        <span class="block h-4 w-4 shrink-0">
+                                            icon(data: lucide::SERVER)
+                                        </span>
                                         <span>(t!(nav_system))</span>
                                     </span>
                                 </a>
@@ -548,19 +666,31 @@ pub async fn app_shell(
 
                 <div class="space-y-2 border-t border-zinc-800/80 p-3">
                     <div class="flex items-center justify-between px-2">
-                        <span class="text-[11px] font-medium text-zinc-500">(t!(ui_language_label))</span>
+                        <span class="text-[11px] font-medium text-zinc-500">
+                            (t!(ui_language_label))
+                        </span>
                         locale_switcher()
                     </div>
 
-                    <div class="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5">
+                    <div
+                        class="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5"
+                    >
                         <div class="flex min-w-0 items-center gap-2.5">
-                            <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-xs font-medium text-zinc-200 ring-1 ring-white/[0.08]">
+                            <span
+                                class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-xs font-medium text-zinc-200 ring-1 ring-white/[0.08]"
+                            >
                                 (&user_initial)
                             </span>
                             <div class="min-w-0">
-                                <div class="truncate text-xs font-medium text-zinc-100">(&user.username)</div>
+                                <div class="truncate text-xs font-medium text-zinc-100">
+                                    (&user.username)
+                                </div>
                                 <div class="text-[11px] text-zinc-500">
-                                    if user.is_admin() { (t!(role_admin)) } else { (t!(role_member)) }
+                                    if user.is_admin() {
+                                        (t!(role_admin))
+                                    } else {
+                                        (t!(role_member))
+                                    }
                                 </div>
                             </div>
                         </div>
@@ -570,7 +700,9 @@ pub async fn app_shell(
                                 title=(&sign_out_title)
                                 class="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-100"
                             >
-                                <span class="block h-3.5 w-3.5">icon(data: lucide::LOG_OUT)</span>
+                                <span class="block h-3.5 w-3.5">
+                                    icon(data: lucide::LOG_OUT)
+                                </span>
                             </button>
                         </form>
                     </div>
@@ -578,15 +710,34 @@ pub async fn app_shell(
             </aside>
 
             <div class="flex min-w-0 flex-1 flex-col">
-                <header class="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/85 backdrop-blur-md">
-                    <div class="mx-auto flex w-full max-w-[1320px] flex-wrap items-center justify-between gap-x-3 gap-y-2.5 px-4 py-2.5 sm:px-6 md:h-14 md:flex-nowrap md:py-0 lg:px-8">
-                        <a href=(href!(crate::app::discover)) class="order-1 flex shrink-0 items-center gap-2 md:hidden">
-                            <img src="/favicon.ico" alt="Mediarr" class="h-7 w-7 rounded-md">
-                            <span class="text-sm font-semibold tracking-tight text-zinc-50">"Mediarr"</span>
+                <header
+                    class="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/85 backdrop-blur-md"
+                >
+                    <div
+                        class="mx-auto flex w-full max-w-[1320px] flex-wrap items-center justify-between gap-x-3 gap-y-2.5 px-4 py-2.5 sm:px-6 md:h-14 md:flex-nowrap md:py-0 lg:px-8"
+                    >
+                        <a
+                            href=(href!(crate::app::discover))
+                            class="order-1 flex shrink-0 items-center gap-2 md:hidden"
+                        >
+                            <img
+                                src="/favicon.ico"
+                                alt="Mediarr"
+                                class="h-7 w-7 rounded-md"
+                            >
+                            <span
+                                class="text-sm font-semibold tracking-tight text-zinc-50"
+                            >
+                                "Mediarr"
+                            </span>
                         </a>
 
-                        <div class="relative order-3 w-full basis-full md:order-none md:max-w-md md:flex-1 md:basis-auto">
-                            <span class="pointer-events-none absolute left-3 top-1/2 block h-4 w-4 -translate-y-1/2 text-zinc-500">
+                        <div
+                            class="relative order-3 w-full basis-full md:order-none md:max-w-md md:flex-1 md:basis-auto"
+                        >
+                            <span
+                                class="pointer-events-none absolute left-3 top-1/2 block h-4 w-4 -translate-y-1/2 text-zinc-500"
+                            >
                                 icon(data: lucide::SEARCH)
                             </span>
                             <input
@@ -602,13 +753,18 @@ pub async fn app_shell(
 
                         <div class="order-2 flex shrink-0 items-center gap-2 md:hidden">
                             locale_switcher()
-                            <form method="POST" action=(href!(crate::app::logout::logout))>
+                            <form
+                                method="POST"
+                                action=(href!(crate::app::logout::logout))
+                            >
                                 <button
                                     type="submit"
                                     title=(&sign_out_title)
                                     class="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 transition hover:text-zinc-100"
                                 >
-                                    <span class="block h-3.5 w-3.5">icon(data: lucide::LOG_OUT)</span>
+                                    <span class="block h-3.5 w-3.5">
+                                        icon(data: lucide::LOG_OUT)
+                                    </span>
                                 </button>
                             </form>
                         </div>
@@ -618,20 +774,70 @@ pub async fn app_shell(
                         id="mobile-nav"
                         class="flex items-center gap-1.5 overflow-x-auto scroll-smooth scroll-px-4 whitespace-nowrap border-t border-zinc-800/60 px-4 py-2 md:hidden"
                     >
-                        <a href=(href!(crate::app::discover)) aria-current=(aria_current("discover")) class=(mobile_link("discover"))>(t!(nav_discover))</a>
-                        <a href=(href!(crate::app::movie::page)) aria-current=(aria_current("movies")) class=(mobile_link("movies"))>(t!(nav_movies))</a>
-                        <a href=(href!(crate::app::tv::page)) aria-current=(aria_current("tv")) class=(mobile_link("tv"))>(t!(nav_tv))</a>
-                        <a href=(href!(crate::app::library::page)) aria-current=(aria_current("library")) class=(mobile_link("library"))>(t!(nav_library))</a>
-                        <a href=(href!(crate::app::requests::page)) aria-current=(aria_current("requests")) class=(mobile_link("requests"))>
+                        <a
+                            href=(href!(crate::app::discover))
+                            aria-current=(aria_current("discover"))
+                            class=(mobile_link("discover"))
+                        >
+                            (t!(nav_discover))
+                        </a>
+                        <a
+                            href=(href!(crate::app::movie::page))
+                            aria-current=(aria_current("movies"))
+                            class=(mobile_link("movies"))
+                        >
+                            (t!(nav_movies))
+                        </a>
+                        <a
+                            href=(href!(crate::app::tv::page))
+                            aria-current=(aria_current("tv"))
+                            class=(mobile_link("tv"))
+                        >
+                            (t!(nav_tv))
+                        </a>
+                        <a
+                            href=(href!(crate::app::library::page))
+                            aria-current=(aria_current("library"))
+                            class=(mobile_link("library"))
+                        >
+                            (t!(nav_library))
+                        </a>
+                        <a
+                            href=(href!(crate::app::requests::page))
+                            aria-current=(aria_current("requests"))
+                            class=(mobile_link("requests"))
+                        >
                             (t!(nav_requests))
                             if pending_count > 0 {
-                                <span class="rounded-full bg-zinc-100 px-1.5 font-mono text-[10px] font-semibold text-zinc-950">(pending_count)</span>
+                                <span
+                                    class="rounded-full bg-zinc-100 px-1.5 font-mono text-[10px] font-semibold text-zinc-950"
+                                >
+                                    (pending_count)
+                                </span>
                             }
                         </a>
-                        <a href=(href!(crate::app::activity::page)) aria-current=(aria_current("activity")) class=(mobile_link("activity"))>(t!(nav_activity))</a>
+                        <a
+                            href=(href!(crate::app::activity::page))
+                            aria-current=(aria_current("activity"))
+                            class=(mobile_link("activity"))
+                        >
+                            (t!(nav_activity))
+                        </a>
                         if user.is_admin() {
-                            <a href=(href!(crate::app::admin::users::page)) aria-current=(aria_current("admin-users")) class=(mobile_link("admin-users"))>(t!(nav_users))</a>
-                            <a href=(href!(crate::app::admin::status::page)) aria-current=(aria_current("admin-status")) class=(mobile_link("admin-status"))>(t!(nav_system))</a>
+                            <a
+                                href=(href!(crate::app::admin::users::page))
+                                aria-current=(aria_current("admin-users"))
+                                class=(mobile_link("admin-users"))
+                            >
+                                (t!(nav_users))
+                            </a>
+                            <a
+                                href=(href!(crate::app::admin::status::page))
+                                aria-current=(aria_current("admin-status"))
+                                class=(mobile_link("admin-status"))
+                            >
+                                (t!(nav_system))
+                            </a>
                         }
                     </nav>
                     <script>
@@ -639,10 +845,12 @@ pub async fn app_shell(
                     </script>
                 </header>
 
-                <main class="mx-auto w-full max-w-[1320px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+                <main
+                    class="mx-auto w-full max-w-[1320px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8"
+                >
                     crate::app::global_search_results(
                         query: $(query.get()),
-                        query_signal: query.clone(),
+                        query_signal: query.clone()
                     )
                     (child)
                 </main>
@@ -661,8 +869,6 @@ pub async fn alert_box(cx: &Cx, kind: &str, message: &str) -> Result<impl View> 
     };
 
     Ok(view! {
-        <div class=(class!("rounded-lg border px-4 py-3 text-sm", tone))>
-            (message)
-        </div>
+        <div class=(class!("rounded-lg border px-4 py-3 text-sm", tone))>(message)</div>
     })
 }

@@ -41,7 +41,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             <div class="space-y-6">
                 <div class="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                        <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">(t!(nav_activity))</h1>
+                        <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">
+                            (t!(nav_activity))
+                        </h1>
                         <p class="mt-1 text-sm text-zinc-400">
                             (t!(activity_subtitle))
                         </p>
@@ -64,62 +66,88 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 }
 
                 if list.is_empty() {
-                    <div class="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-12 text-center text-sm text-zinc-400">
+                    <div
+                        class="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-12 text-center text-sm text-zinc-400"
+                    >
                         (t!(activity_empty))
                     </div>
                 } else {
-                    <div class="divide-y divide-zinc-800/70 rounded-xl border border-zinc-800/80 bg-zinc-900/40">
+                    <div
+                        class="divide-y divide-zinc-800/70 rounded-xl border border-zinc-800/80 bg-zinc-900/40"
+                    >
                         for dl in &list {
                             let pct = (dl.progress.clamp(0.0, 1.0) * 100.0).round() as i32;
-                            let is_done = pct >= 100 || dl.status == "imported" || dl.status == "completed";
+                            let is_done = pct >= 100
+                                || dl.status == "imported"
+                                || dl.status == "completed";
                             let media_label = if dl.media_type == "movie" {
                                 t!(media_movie).resolve(cx).into_owned()
                             } else {
                                 t!(media_series).resolve(cx).into_owned()
                             };
-                            let detail_href = dl.tmdb_id.map(|id| {
-                                if dl.media_type == "movie" {
-                                    href!(
-                                        crate::app::movie::tmdb_id::page,
-                                        crate::app::movie::tmdb_id::tmdb_id: id
-                                    )
-                                    .resolve(cx)
-                                } else {
-                                    href!(
-                                        crate::app::tv::tmdb_id::page,
-                                        crate::app::tv::tmdb_id::tmdb_id: id
-                                    )
-                                    .resolve(cx)
-                                }
-                            });
-                            let season_chip = dl.season_number.map(|s| match dl.episode_number {
-                                Some(e) => format!("S{s:02}E{e:02}"),
-                                None => {
-                                    let code = format!("S{s:02}");
-                                    t!(activity_pack, code: code.as_str()).resolve(cx).into_owned()
-                                }
-                            });
-                            let indexer_text =
-                                t!(activity_indexer, name: dl.indexer_name.as_str()).resolve(cx).into_owned();
+                            let detail_href = dl.tmdb_id.map(
+                                |id| {
+                                    if dl.media_type == "movie" {
+                                        href!(
+                                            crate::app::movie::tmdb_id::page,
+                                            crate::app::movie::tmdb_id::tmdb_id: id,
+                                        ).resolve(
+                                            cx,
+                                        )
+                                    } else {
+                                        href!(
+                                            crate::app::tv::tmdb_id::page,
+                                            crate::app::tv::tmdb_id::tmdb_id: id,
+                                        ).resolve(
+                                            cx,
+                                        )
+                                    }
+                                },
+                            );
+                            let season_chip = dl.season_number.map(
+                                |s| match dl.episode_number {
+                                    Some(e) => format!("S{s:02}E{e:02}"),
+                                    None => {
+                                        let code = format!("S{s:02}");
+                                        t!(activity_pack, code: code.as_str())
+                                            .resolve(cx)
+                                            .into_owned()
+                                    }
+                                },
+                            );
+                            let indexer_text = t!(activity_indexer, name: dl.indexer_name.as_str())
+                                .resolve(cx)
+                                .into_owned();
                             let size_fmt = format_bytes(dl.size_bytes);
-                            let size_text = t!(activity_size, size: size_fmt.as_str()).resolve(cx).into_owned();
-                            let qbit_text =
-                                t!(activity_qbit, state: dl.qbittorrent_state.as_str()).resolve(cx).into_owned();
+                            let size_text = t!(activity_size, size: size_fmt.as_str())
+                                .resolve(cx)
+                                .into_owned();
+                            let qbit_text = t!(activity_qbit, state: dl.qbittorrent_state.as_str())
+                                .resolve(cx)
+                                .into_owned();
 
                             <div class="p-4 sm:p-5">
-                                <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                                <div
+                                    class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
+                                >
                                     <div class="min-w-0 flex-1 space-y-1.5">
                                         <div class="flex flex-wrap items-center gap-2">
-                                            <span class="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-400">
+                                            <span
+                                                class="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-400"
+                                            >
                                                 (&media_label)
                                             </span>
                                             if let Some(ref chip) = season_chip {
-                                                <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-200">
+                                                <span
+                                                    class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-200"
+                                                >
                                                     (chip)
                                                 </span>
                                             }
                                             status_badge(status: &dl.status)
-                                            <span class="font-mono text-xs text-zinc-500">(&dl.tag)</span>
+                                            <span class="font-mono text-xs text-zinc-500">
+                                                (&dl.tag)
+                                            </span>
                                         </div>
                                         <div class="truncate text-sm font-medium text-zinc-100">
                                             if let Some(link) = detail_href {
@@ -133,7 +161,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                 (&dl.title)
                                             }
                                         </div>
-                                        <div class="flex flex-wrap gap-3 font-mono text-xs tabular-nums text-zinc-500">
+                                        <div
+                                            class="flex flex-wrap gap-3 font-mono text-xs tabular-nums text-zinc-500"
+                                        >
                                             if !dl.indexer_name.is_empty() {
                                                 <span>(&indexer_text)</span>
                                             }
@@ -143,7 +173,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                             <span>(&qbit_text)</span>
                                         </div>
                                         if let Some(ref err) = dl.error_message {
-                                            <div class="rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                                            <div
+                                                class="rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+                                            >
                                                 (err)
                                             </div>
                                         }
@@ -151,7 +183,8 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
                                     if user.is_admin() {
                                         <div class="flex shrink-0 flex-wrap items-center gap-2">
-                                            if dl.status == "completed" || (dl.status == "failed" && dl.progress >= 0.99) {
+                                            if dl.status == "completed"
+                                                || (dl.status == "failed" && dl.progress >= 0.99) {
                                                 <form method="POST" action=(href!(retry_import))>
                                                     <input type="hidden" name="download_id" value=(dl.id)>
                                                     <button
@@ -164,7 +197,11 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                             }
                                             <form method="POST" action=(href!(remove))>
                                                 <input type="hidden" name="download_id" value=(dl.id)>
-                                                <input type="hidden" name="delete_from_client" value="false">
+                                                <input
+                                                    type="hidden"
+                                                    name="delete_from_client"
+                                                    value="false"
+                                                >
                                                 <button
                                                     type="submit"
                                                     class="rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-400 transition hover:border-rose-500/30 hover:text-rose-300"
@@ -177,17 +214,22 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 </div>
 
                                 <div class="mt-3.5 flex items-center gap-3">
-                                    <div class="h-1 flex-1 overflow-hidden rounded-full bg-zinc-800">
+                                    <div
+                                        class="h-1 flex-1 overflow-hidden rounded-full bg-zinc-800"
+                                    >
                                         <div
                                             class=(class!(
                                                 "h-full rounded-full transition-all",
-                                                "bg-emerald-400" if is_done else "bg-zinc-200"
+                                                "bg-emerald-400" if is_done else "bg-zinc-200",
                                             ))
                                             style=(format!("width: {pct}%"))
                                         ></div>
                                     </div>
-                                    <span class="w-10 text-right font-mono text-xs tabular-nums text-zinc-400">
-                                        (pct) "%"
+                                    <span
+                                        class="w-10 text-right font-mono text-xs tabular-nums text-zinc-400"
+                                    >
+                                        (pct)
+                                        "%"
                                     </span>
                                 </div>
                             </div>

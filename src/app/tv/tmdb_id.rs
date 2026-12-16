@@ -78,16 +78,19 @@ async fn load_tv_details(cx: &Cx, id: i64) -> std::result::Result<TvDetails, (St
         .map_err(|err| (err.to_string(), is_not_found_error(&err)))
 }
 
-#[page(with(Metadata::from_fn(async |cx| {
-    if current_user(cx).await.ok().and_then(|u| u.as_ref()).is_some()
-        && let Ok(&id) = tmdb_id(cx)
-        && let Ok(show) = load_tv_details(cx, id).await
-        && !show.name.is_empty()
-    {
-        return Ok(Metadata::new().title(format!("{} — Mediarr", show.name)));
-    }
-    Ok(Metadata::new().title(t!(title_series)))
-})))]
+#[page(
+    with(Metadata::from_fn(
+        async |cx| {
+            if current_user(cx).await.ok().and_then(|u| u.as_ref()).is_some()
+                && let Ok(&id) = tmdb_id(cx)
+                && let Ok(show) = load_tv_details(cx, id).await
+                && !show.name.is_empty() {
+                return Ok(Metadata::new().title(format!("{} — Mediarr", show.name)));
+            }
+            Ok(Metadata::new().title(t!(title_series)))
+        },
+    ))
+)]
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let id = *tmdb_id(cx)?;
@@ -143,16 +146,25 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             active: "tv",
             match tmdb_show {
                 Err((err_str, _)) => {
-                    let err_text = t!(tv_load_error, error: err_str.as_str()).resolve(cx).into_owned();
+                    let err_text = t!(tv_load_error, error: err_str.as_str())
+                        .resolve(cx)
+                        .into_owned();
                     <div class="space-y-4">
                         alert_box(kind: "error", message: &err_text)
-                        <a href=(href!(crate::app::discover)) class="text-sm text-zinc-300 hover:text-white">
-                            "← " (t!(media_back_discover))
+                        <a
+                            href=(href!(crate::app::discover))
+                            class="text-sm text-zinc-300 hover:text-white"
+                        >
+                            "← "
+                            (t!(media_back_discover))
                         </a>
                     </div>
                 }
                 Ok(show) => {
-                    let poster = state.tmdb.poster_url(show.poster_path.as_deref(), "w500");
+                    let poster = state.tmdb.poster_url(
+                        show.poster_path.as_deref(),
+                        "w500",
+                    );
                     let backdrop = state.tmdb.backdrop_url(show.backdrop_path.as_deref());
                     let year = show.year();
                     let regular_seasons: Vec<_> = show
@@ -161,85 +173,140 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         .filter(|s| s.season_number > 0)
                         .collect();
                     let all_seasons_available = !regular_seasons.is_empty()
-                        && regular_seasons.iter().all(|s| {
-                            season_status_map.get(&s.season_number).map(String::as_str)
-                                == Some("available")
-                        });
+                        && regular_seasons
+                            .iter()
+                            .all(
+                                |s| {
+                                    season_status_map.get(&s.season_number).map(String::as_str)
+                                        == Some("available")
+                                },
+                            );
                     let orig_lang_code = show
                         .original_language
                         .as_deref()
-                        .or_else(|| local_show.as_ref().and_then(|s| s.original_language.as_deref()))
+                        .or_else(
+                            || local_show
+                                    .as_ref()
+                                    .and_then(|s| s.original_language.as_deref()),
+                        )
                         .and_then(normalize_language_code);
-                    let orig_lang_badge = orig_lang_code.as_deref().map(|code| {
-                        let name = language_display_name(code, &ui_locale);
-                        strip_isolates(&t!(lang_original_badge, lang: name.as_str()).resolve(cx))
-                    });
+                    let orig_lang_badge = orig_lang_code
+                        .as_deref()
+                        .map(
+                            |code| {
+                                let name = language_display_name(code, &ui_locale);
+                                strip_isolates(
+                                    &t!(lang_original_badge, lang: name.as_str()).resolve(cx),
+                                )
+                            },
+                        );
                     let audio_summary = format_preference_summary(
                         &effective_lang,
                         orig_lang_code.as_deref(),
                         &ui_locale,
                     );
-                    let audio_badge_text =
-                        strip_isolates(&t!(lang_audio_label, summary: audio_summary.as_str()).resolve(cx));
+                    let audio_badge_text = strip_isolates(
+                        &t!(lang_audio_label, summary: audio_summary.as_str()).resolve(
+                            cx,
+                        ),
+                    );
 
                     <div class="space-y-6">
                         if let Some(ref fl) = flash {
                             alert_box(kind: fl.kind.as_str(), message: &fl.message)
                         }
 
-                        <section class="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900">
+                        <section
+                            class="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900"
+                        >
                             if let Some(bg) = backdrop {
                                 <div class="absolute inset-0">
-                                    <img src=(bg) alt="" class="h-full w-full object-cover opacity-35">
-                                    <div class="absolute inset-0 bg-gradient-to-r from-zinc-950 via-zinc-950/90 to-zinc-950/45"></div>
-                                    <div class="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/35 to-transparent"></div>
+                                    <img
+                                        src=(bg)
+                                        alt=""
+                                        class="h-full w-full object-cover opacity-35"
+                                    >
+                                    <div
+                                        class="absolute inset-0 bg-gradient-to-r from-zinc-950 via-zinc-950/90 to-zinc-950/45"
+                                    ></div>
+                                    <div
+                                        class="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/35 to-transparent"
+                                    ></div>
                                 </div>
                             }
 
-                            <div class="relative flex flex-col gap-6 p-6 md:flex-row md:items-end md:p-8">
-                                <div class="w-36 shrink-0 overflow-hidden rounded-xl bg-zinc-900 ring-1 ring-white/10 shadow-xl shadow-black/50 md:w-44">
+                            <div
+                                class="relative flex flex-col gap-6 p-6 md:flex-row md:items-end md:p-8"
+                            >
+                                <div
+                                    class="w-36 shrink-0 overflow-hidden rounded-xl bg-zinc-900 ring-1 ring-white/10 shadow-xl shadow-black/50 md:w-44"
+                                >
                                     if let Some(p) = poster {
-                                        <img src=(p) alt=(&show.name) class="aspect-[2/3] w-full object-cover">
+                                        <img
+                                            src=(p)
+                                            alt=(&show.name)
+                                            class="aspect-[2/3] w-full object-cover"
+                                        >
                                     } else {
-                                        <div class="flex aspect-[2/3] items-center justify-center text-xs text-zinc-500">
+                                        <div
+                                            class="flex aspect-[2/3] items-center justify-center text-xs text-zinc-500"
+                                        >
                                             (t!(media_no_poster))
                                         </div>
                                     }
                                 </div>
 
-                                <div class="flex flex-1 flex-col justify-between space-y-4">
+                                <div
+                                    class="flex flex-1 flex-col justify-between space-y-4"
+                                >
                                     <div class="space-y-2.5">
-                                        <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-zinc-400">
-                                            <span class="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-200">
+                                        <div
+                                            class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-zinc-400"
+                                        >
+                                            <span
+                                                class="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-200"
+                                            >
                                                 (t!(media_series))
                                             </span>
                                             if let Some(ref ls) = local_show {
                                                 status_badge(status: &ls.status)
                                             }
                                             if let Some(ref ol) = orig_lang_badge {
-                                                <span class="rounded-md border border-zinc-700/80 bg-zinc-950/70 px-2 py-0.5 text-[11px] font-medium text-zinc-200">
+                                                <span
+                                                    class="rounded-md border border-zinc-700/80 bg-zinc-950/70 px-2 py-0.5 text-[11px] font-medium text-zinc-200"
+                                                >
                                                     (ol)
                                                 </span>
                                             }
                                             if let Some(y) = year {
-                                                <span class="font-mono tabular-nums text-zinc-300">(y)</span>
+                                                <span class="font-mono tabular-nums text-zinc-300">
+                                                    (y)
+                                                </span>
                                             }
                                             <span class="font-mono tabular-nums text-zinc-300">
                                                 (t!(media_seasons_count, count: show.number_of_seasons))
                                             </span>
                                             if show.vote_average > 0.0 {
-                                                <span class="font-mono font-medium tabular-nums text-zinc-200">(format!("★ {:.1}", show.vote_average))</span>
+                                                <span
+                                                    class="font-mono font-medium tabular-nums text-zinc-200"
+                                                >
+                                                    (format!("★ {:.1}", show.vote_average))
+                                                </span>
                                             }
                                         </div>
 
-                                        <h1 class="text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+                                        <h1
+                                            class="text-3xl font-semibold tracking-tight text-white sm:text-4xl"
+                                        >
                                             (&show.name)
                                         </h1>
 
                                         if !show.genres.is_empty() {
                                             <div class="flex flex-wrap gap-1.5 pt-0.5">
                                                 for g in &show.genres {
-                                                    <span class="rounded-md border border-zinc-800 bg-zinc-950/60 px-2.5 py-0.5 text-xs text-zinc-300">
+                                                    <span
+                                                        class="rounded-md border border-zinc-800 bg-zinc-950/60 px-2.5 py-0.5 text-xs text-zinc-300"
+                                                    >
                                                         (&g.name)
                                                     </span>
                                                 }
@@ -255,11 +322,15 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                         </p>
 
                                         <div class="flex flex-wrap items-center gap-2 text-xs">
-                                            <span class="rounded-md border border-zinc-800 bg-zinc-950/75 px-2.5 py-1 text-zinc-300">
+                                            <span
+                                                class="rounded-md border border-zinc-800 bg-zinc-950/75 px-2.5 py-1 text-zinc-300"
+                                            >
                                                 (&audio_badge_text)
                                             </span>
                                             if !current_override.is_empty() {
-                                                <span class="rounded-md bg-amber-500/12 px-2 py-1 text-[11px] font-medium text-amber-300">
+                                                <span
+                                                    class="rounded-md bg-amber-500/12 px-2 py-1 text-[11px] font-medium text-amber-300"
+                                                >
                                                     (t!(lang_source_override))
                                                 </span>
                                             }
@@ -274,13 +345,17 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 action: &lang_action,
                                 original_language: orig_lang_code.as_deref(),
                                 current_override: &current_override,
-                                effective: &effective_lang,
+                                effective: &effective_lang
                             )
                         }
 
-                        <section class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5 sm:p-6">
+                        <section
+                            class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5 sm:p-6"
+                        >
                             <div class="border-b border-zinc-800/80 pb-3">
-                                <h2 class="text-base font-semibold tracking-tight text-zinc-100">
+                                <h2
+                                    class="text-base font-semibold tracking-tight text-zinc-100"
+                                >
                                     (t!(tv_request_seasons_title))
                                 </h2>
                                 <p class="mt-0.5 text-xs text-zinc-400">
@@ -293,17 +368,20 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 action=(href!(request_tv, tmdb_id: id))
                                 class="mt-4 space-y-4"
                             >
-                                <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                                <div
+                                    class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3"
+                                >
                                     for s in &regular_seasons {
                                         let season_status = season_status_map
                                             .get(&s.season_number)
                                             .map(String::as_str);
                                         let is_available = season_status == Some("available");
-                                        <label class=(class!(
-                                            "flex items-center justify-between gap-3 rounded-lg border border-zinc-800/90 bg-zinc-950/60 px-3.5 py-3 transition",
-                                            "cursor-not-allowed opacity-60" if is_available
-                                            else "cursor-pointer hover:border-zinc-700"
-                                        ))>
+                                        <label
+                                            class=(class!(
+                                                "flex items-center justify-between gap-3 rounded-lg border border-zinc-800/90 bg-zinc-950/60 px-3.5 py-3 transition",
+                                                "cursor-not-allowed opacity-60" if is_available else "cursor-pointer hover:border-zinc-700",
+                                            ))
+                                        >
                                             <div class="flex items-center gap-3">
                                                 <input
                                                     type="checkbox"
@@ -359,9 +437,15 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         </section>
 
                         if !regular_seasons.is_empty() {
-                            <section class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5 sm:p-6">
-                                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 pb-4">
-                                    <h2 class="text-base font-semibold tracking-tight text-zinc-100">
+                            <section
+                                class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5 sm:p-6"
+                            >
+                                <div
+                                    class="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 pb-4"
+                                >
+                                    <h2
+                                        class="text-base font-semibold tracking-tight text-zinc-100"
+                                    >
                                         (t!(tv_episodes_heading))
                                     </h2>
                                     <div class="flex flex-wrap gap-1.5">
@@ -380,7 +464,8 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                     "rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100"
                                                 })
                                             >
-                                                "S" (s.season_number)
+                                                "S"
+                                                (s.season_number)
                                             </button>
                                         }
                                     </div>
@@ -391,7 +476,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                     season: $(active_season.get()),
                                     active_season: active_season.clone(),
                                     search_season: search_season.clone(),
-                                    search_episode: search_episode.clone(),
+                                    search_episode: search_episode.clone()
                                 )
                             </section>
                         }
@@ -402,7 +487,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 season: $(search_season.get()),
                                 episode: $(search_episode.get()),
                                 search_season: search_season.clone(),
-                                search_episode: search_episode.clone(),
+                                search_episode: search_episode.clone()
                             )
                         }
                     </div>
@@ -533,12 +618,17 @@ async fn tv_season_episodes_shard(
                 alert_box(kind: "error", message: &err)
             }
             Ok(sd) => {
-                let no_selectable_episodes = sd.episodes.iter().all(|ep| {
-                    local_episodes
-                        .get(&ep.episode_number)
-                        .map(|e| e.status.as_str())
-                        == Some("available")
-                });
+                let no_selectable_episodes = sd
+                    .episodes
+                    .iter()
+                    .all(
+                        |ep| {
+                            local_episodes
+                                    .get(&ep.episode_number)
+                                    .map(|e| e.status.as_str())
+                                == Some("available")
+                        },
+                    );
                 <div class="space-y-4">
                     <div class="flex flex-wrap items-center justify-between gap-3">
                         <div class="text-sm font-medium text-zinc-200">
@@ -547,7 +637,9 @@ async fn tv_season_episodes_shard(
                             } else {
                                 (&sd.name)
                             }
-                            <span class="ml-2 font-mono text-xs tabular-nums text-zinc-500">
+                            <span
+                                class="ml-2 font-mono text-xs tabular-nums text-zinc-500"
+                            >
                                 (t!(media_episodes_count, count: sd.episodes.len()))
                             </span>
                         </div>
@@ -570,24 +662,41 @@ async fn tv_season_episodes_shard(
                         action=(href!(request_tv, tmdb_id: tmdb_id))
                         class="space-y-4"
                     >
-                        <div class="divide-y divide-zinc-800/70 rounded-lg border border-zinc-800/80 bg-zinc-950/70">
+                        <div
+                            class="divide-y divide-zinc-800/70 rounded-lg border border-zinc-800/80 bg-zinc-950/70"
+                        >
                             for ep in &sd.episodes {
                                 let ep_num = ep.episode_number;
                                 let local = local_episodes.get(&ep_num);
                                 let local_status = local.map(|e| e.status.as_str());
                                 let is_available = local_status == Some("available");
-                                let ep_code = format!("S{:02}E{:02}", ep.season_number, ep_num);
+                                let ep_code = format!(
+                                    "S{:02}E{:02}",
+                                    ep.season_number,
+                                    ep_num,
+                                );
                                 let ep_value = format!("{}:{}", ep.season_number, ep_num);
-                                let ep_row_id = format!("ep-row-{}-{}", ep.season_number, ep_num);
-                                let ep_cb_id = format!("ep-cb-{}-{}", ep.season_number, ep_num);
-                                let search_ep_label =
-                                    t!(tv_search_episode, code: ep_code.as_str()).resolve(cx).into_owned();
+                                let ep_row_id = format!(
+                                    "ep-row-{}-{}",
+                                    ep.season_number,
+                                    ep_num,
+                                );
+                                let ep_cb_id = format!(
+                                    "ep-cb-{}-{}",
+                                    ep.season_number,
+                                    ep_num,
+                                );
+                                let search_ep_label = t!(tv_search_episode, code: ep_code.as_str())
+                                    .resolve(cx)
+                                    .into_owned();
 
                                 <div
                                     id=(ep_row_id)
                                     class="flex flex-col gap-3 px-4 py-3 transition hover:bg-zinc-900/60 sm:flex-row sm:items-center sm:justify-between"
                                 >
-                                    <label class="flex min-w-0 flex-1 cursor-pointer items-start gap-3">
+                                    <label
+                                        class="flex min-w-0 flex-1 cursor-pointer items-start gap-3"
+                                    >
                                         <input
                                             id=(ep_cb_id)
                                             type="checkbox"
@@ -599,7 +708,9 @@ async fn tv_season_episodes_shard(
                                         >
                                         <div class="min-w-0 flex-1">
                                             <div class="flex flex-wrap items-center gap-2">
-                                                <span class="font-mono text-xs font-medium tabular-nums text-zinc-400">
+                                                <span
+                                                    class="font-mono text-xs font-medium tabular-nums text-zinc-400"
+                                                >
                                                     (&ep_code)
                                                 </span>
                                                 <span class="text-sm font-medium text-zinc-100">
@@ -611,16 +722,28 @@ async fn tv_season_episodes_shard(
                                                 </span>
                                                 if let Some(ref air) = ep.air_date {
                                                     if !air.is_empty() {
-                                                        <span class="font-mono text-[11px] tabular-nums text-zinc-500">(air)</span>
+                                                        <span
+                                                            class="font-mono text-[11px] tabular-nums text-zinc-500"
+                                                        >
+                                                            (air)
+                                                        </span>
                                                     }
                                                 }
                                             </div>
                                             if !ep.overview.is_empty() {
-                                                <p class="mt-1 line-clamp-2 text-xs leading-relaxed text-zinc-400">(&ep.overview)</p>
+                                                <p
+                                                    class="mt-1 line-clamp-2 text-xs leading-relaxed text-zinc-400"
+                                                >
+                                                    (&ep.overview)
+                                                </p>
                                             }
                                             if let Some(local_ep) = local {
                                                 if let Some(ref file_path) = local_ep.file_path {
-                                                    <div class="mt-1 truncate font-mono text-[11px] text-emerald-400/80">(file_path)</div>
+                                                    <div
+                                                        class="mt-1 truncate font-mono text-[11px] text-emerald-400/80"
+                                                    >
+                                                        (file_path)
+                                                    </div>
                                                 }
                                             }
                                         </div>
@@ -890,11 +1013,19 @@ async fn tv_releases_shard(
                 let close_loading_season = search_season.clone();
                 let close_loading_episode = search_episode.clone();
                 emit! {
-                    <section class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5">
-                        <div class="flex items-start justify-between gap-3 border-b border-zinc-800/80 pb-3">
+                    <section
+                        class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5"
+                    >
+                        <div
+                            class="flex items-start justify-between gap-3 border-b border-zinc-800/80 pb-3"
+                        >
                             <div>
-                                <h2 class="text-base font-semibold tracking-tight text-zinc-100">
-                                    (t!(releases_title)) " — " (&heading_target)
+                                <h2
+                                    class="text-base font-semibold tracking-tight text-zinc-100"
+                                >
+                                    (t!(releases_title))
+                                    " — "
+                                    (&heading_target)
                                 </h2>
                                 <p class="mt-0.5 text-xs text-zinc-400">
                                     (t!(releases_subtitle))
@@ -933,45 +1064,57 @@ async fn tv_releases_shard(
                     .unwrap_or_default();
                 let lang_pref = local_override.resolve(&state.config.media.languages);
 
-                let (show_name, releases): (String, std::result::Result<Vec<ScoredRelease>, String>) =
-                    match state.tmdb.tv_details(tmdb_id).await {
-                        Ok(details) => {
-                            let res = requests::search_tv_releases(
-                                state,
-                                &details.name,
-                                details.original_name.as_deref(),
-                                season,
-                                ep_opt,
-                                details.imdb_id().as_deref(),
-                                details.original_language.as_deref(),
-                                &lang_pref,
-                            )
-                            .await
-                            .map_err(|e| {
+                let (show_name, releases): (
+                    String,
+                    std::result::Result<Vec<ScoredRelease>, String>,
+                ) = match state.tmdb.tv_details(tmdb_id).await {
+                    Ok(details) => {
+                        let res = requests::search_tv_releases(
+                            state,
+                            &details.name,
+                            details.original_name.as_deref(),
+                            season,
+                            ep_opt,
+                            details.imdb_id().as_deref(),
+                            details.original_language.as_deref(),
+                            &lang_pref,
+                        ).await.map_err(
+                            |e| {
                                 let msg = e.to_string();
                                 t!(releases_prowlarr_error, error: msg.as_str())
                                     .resolve(cx)
                                     .into_owned()
-                            });
-                            (details.name, res)
-                        }
-                        Err(err) => {
-                            let msg = err.to_string();
-                            (
-                                format!("TMDB #{tmdb_id}"),
-                                Err(t!(releases_tmdb_error, error: msg.as_str())
+                            },
+                        );
+                        (details.name, res)
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        (
+                            format!("TMDB #{tmdb_id}"),
+                            Err(
+                                t!(releases_tmdb_error, error: msg.as_str())
                                     .resolve(cx)
-                                    .into_owned()),
-                            )
-                        }
-                    };
+                                    .into_owned(),
+                            ),
+                        )
+                    }
+                };
 
                 emit! {
-                    <section class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5">
-                        <div class="flex items-start justify-between gap-3 border-b border-zinc-800/80 pb-3">
+                    <section
+                        class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5"
+                    >
+                        <div
+                            class="flex items-start justify-between gap-3 border-b border-zinc-800/80 pb-3"
+                        >
                             <div>
-                                <h2 class="text-base font-semibold tracking-tight text-zinc-100">
-                                    (&show_name) " — " (&heading_target)
+                                <h2
+                                    class="text-base font-semibold tracking-tight text-zinc-100"
+                                >
+                                    (&show_name)
+                                    " — "
+                                    (&heading_target)
                                 </h2>
                                 <p class="mt-0.5 text-xs text-zinc-400">
                                     (t!(releases_subtitle))
@@ -994,19 +1137,25 @@ async fn tv_releases_shard(
                                 alert_box(kind: "error", message: &err)
                             }
                             Ok(_list) if _list.is_empty() => {
-                                <p class="py-3 text-sm text-zinc-400">(t!(releases_none_query))</p>
+                                <p class="py-3 text-sm text-zinc-400">
+                                    (t!(releases_none_query))
+                                </p>
                             }
                             Ok(list) => {
                                 <div class="overflow-x-auto">
                                     <table class="w-full text-left text-sm">
-                                        <thead class="border-b border-zinc-800 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                                        <thead
+                                            class="border-b border-zinc-800 text-[11px] font-medium uppercase tracking-wider text-zinc-500"
+                                        >
                                             <tr>
                                                 <th class="py-2.5 pr-4">(t!(releases_col_release))</th>
                                                 <th class="px-3 py-2.5">(t!(releases_col_indexer))</th>
                                                 <th class="px-3 py-2.5">(t!(releases_col_size))</th>
                                                 <th class="px-3 py-2.5">(t!(releases_col_seeds))</th>
                                                 <th class="px-3 py-2.5">(t!(releases_col_score))</th>
-                                                <th class="py-2.5 pl-3 text-right">(t!(releases_col_action))</th>
+                                                <th class="py-2.5 pl-3 text-right">
+                                                    (t!(releases_col_action))
+                                                </th>
                                             </tr>
                                         </thead>
                                         <tbody class="divide-y divide-zinc-800/60">
@@ -1019,48 +1168,110 @@ async fn tv_releases_shard(
                                                 };
                                                 <tr class="transition hover:bg-zinc-900/80">
                                                     <td class="py-3 pr-4">
-                                                        <div class="text-sm font-medium text-zinc-100">(&scored.release.title)</div>
+                                                        <div class="text-sm font-medium text-zinc-100">
+                                                            (&scored.release.title)
+                                                        </div>
                                                         <div class="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
                                                             if scored.meta.is_multi_season {
-                                                                <span class="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300">(t!(releases_multi_season))</span>
+                                                                <span
+                                                                    class="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300"
+                                                                >
+                                                                    (t!(releases_multi_season))
+                                                                </span>
                                                             } else if scored.meta.is_season_pack {
-                                                                <span class="rounded bg-zinc-100/10 px-1.5 py-0.5 text-zinc-200">(t!(releases_season_pack))</span>
-                                                            } else if let (Some(s), Some(e)) = (scored.meta.season, scored.meta.episode) {
-                                                                <span class="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-sky-300">
+                                                                <span
+                                                                    class="rounded bg-zinc-100/10 px-1.5 py-0.5 text-zinc-200"
+                                                                >
+                                                                    (t!(releases_season_pack))
+                                                                </span>
+                                                            } else if let (Some(s), Some(e)) = (
+                                                                scored.meta.season,
+                                                                scored.meta.episode,
+                                                            ) {
+                                                                <span
+                                                                    class="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-sky-300"
+                                                                >
                                                                     (format!("S{s:02}E{e:02}"))
                                                                 </span>
                                                             }
                                                             if let Some(ref res_tag) = scored.meta.resolution {
-                                                                <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">(res_tag)</span>
+                                                                <span
+                                                                    class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200"
+                                                                >
+                                                                    (res_tag)
+                                                                </span>
                                                             }
                                                             if let Some(ref codec) = scored.meta.codec {
-                                                                <span class="rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-zinc-400">(codec)</span>
+                                                                <span
+                                                                    class="rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-zinc-400"
+                                                                >
+                                                                    (codec)
+                                                                </span>
                                                             }
                                                             detected_audio_badges(audio: &scored.meta.audio)
                                                             if scored.rejected {
-                                                                <span class="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300">(t!(releases_rejected))</span>
+                                                                <span
+                                                                    class="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300"
+                                                                >
+                                                                    (t!(releases_rejected))
+                                                                </span>
                                                             }
                                                         </div>
                                                     </td>
-                                                    <td class="whitespace-nowrap px-3 py-3 text-xs text-zinc-400">(&scored.release.indexer)</td>
-                                                    <td class="whitespace-nowrap px-3 py-3 font-mono text-xs tabular-nums text-zinc-300">(format_bytes(scored.release.size))</td>
-                                                    <td class=(class!(
-                                                        "whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums",
-                                                        "text-emerald-400" if seeders > 0 else "text-red-400"
-                                                    ))>
+                                                    <td
+                                                        class="whitespace-nowrap px-3 py-3 text-xs text-zinc-400"
+                                                    >
+                                                        (&scored.release.indexer)
+                                                    </td>
+                                                    <td
+                                                        class="whitespace-nowrap px-3 py-3 font-mono text-xs tabular-nums text-zinc-300"
+                                                    >
+                                                        (format_bytes(scored.release.size))
+                                                    </td>
+                                                    <td
+                                                        class=(class!(
+                                                            "whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums",
+                                                            "text-emerald-400" if seeders > 0 else "text-red-400",
+                                                        ))
+                                                    >
                                                         (seeders)
                                                     </td>
-                                                    <td class="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums text-zinc-200">(scored.score)</td>
+                                                    <td
+                                                        class="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums text-zinc-200"
+                                                    >
+                                                        (scored.score)
+                                                    </td>
                                                     <td class="whitespace-nowrap py-3 pl-3 text-right">
-                                                        if let Some(dl_url) = scored.release.preferred_download_link() {
-                                                            <form method="POST" action=(href!(grab_tv, tmdb_id: tmdb_id))>
+                                                        if let Some(dl_url) = scored.release.preferred_download_link(
+
+                                                        ) {
+                                                            <form
+                                                                method="POST"
+                                                                action=(href!(grab_tv, tmdb_id: tmdb_id))
+                                                            >
                                                                 <input type="hidden" name="season_number" value=(season)>
                                                                 <input type="hidden" name="episode_number" value=(grab_ep)>
-                                                                <input type="hidden" name="title" value=(&scored.release.title)>
-                                                                <input type="hidden" name="indexer" value=(&scored.release.indexer)>
+                                                                <input
+                                                                    type="hidden"
+                                                                    name="title"
+                                                                    value=(&scored.release.title)
+                                                                >
+                                                                <input
+                                                                    type="hidden"
+                                                                    name="indexer"
+                                                                    value=(&scored.release.indexer)
+                                                                >
                                                                 <input type="hidden" name="download_url" value=(dl_url)>
-                                                                <input type="hidden" name="info_hash" value=(scored.release.info_hash.as_deref().unwrap_or(""))>
-                                                                <input type="hidden" name="size_bytes" value=(scored.release.size)>
+                                                                <input
+                                                                    type="hidden"
+                                                                    name="info_hash"
+                                                                    value=(scored.release.info_hash.as_deref().unwrap_or(""))
+                                                                >
+                                                                <input
+                                                                    type="hidden"
+                                                                    name="size_bytes"
+                                                                    value=(scored.release.size)
+                                                                >
                                                                 <button
                                                                     type="submit"
                                                                     class="rounded-md bg-zinc-100 px-3 py-1 text-xs font-medium text-zinc-950 transition hover:bg-white"

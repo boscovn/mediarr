@@ -208,12 +208,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                         pill_tone,
                                     ))
                                 >
-                                    <span
-                                        class=(class!(
-                                            "h-1.5 w-1.5 rounded-full",
-                                            dot_tone,
-                                        ))
-                                    ></span>
+                                    <span class=(class!("h-1.5 w-1.5 rounded-full", dot_tone))></span>
                                     match health.state {
                                         HealthState::Healthy => (t!(admin_status_healthy)),
                                         HealthState::Disabled => (t!(admin_status_disabled)),

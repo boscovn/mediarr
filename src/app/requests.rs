@@ -85,7 +85,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             active: "requests",
             <div class="space-y-6">
                 <div>
-                    <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">(t!(nav_requests))</h1>
+                    <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">
+                        (t!(nav_requests))
+                    </h1>
                     <p class="mt-1 text-sm text-zinc-400">
                         if user.is_admin() {
                             (t!(requests_subtitle_admin))
@@ -99,7 +101,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     alert_box(kind: fl.kind.as_str(), message: &fl.message)
                 }
 
-                <div class="inline-flex flex-wrap gap-1 rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-1">
+                <div
+                    class="inline-flex flex-wrap gap-1 rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-1"
+                >
                     for (key, label) in tabs {
                         let tab_href = if key == "all" {
                             href!(page).resolve(cx)
@@ -110,8 +114,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             href=(tab_href)
                             class=(class!(
                                 "rounded-md px-3 py-1.5 text-xs font-medium transition",
-                                "bg-zinc-800 text-zinc-50" if status_filter == key
-                                else "text-zinc-400 hover:text-zinc-100"
+                                "bg-zinc-800 text-zinc-50" if status_filter == key else "text-zinc-400 hover:text-zinc-100",
                             ))
                         >
                             (label)
@@ -120,28 +123,41 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 </div>
 
                 if list.is_empty() {
-                    <div class="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-12 text-center">
+                    <div
+                        class="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-12 text-center"
+                    >
                         <p class="text-sm text-zinc-400">(t!(requests_empty))</p>
-                        <a href=(href!(crate::app::discover)) class="mt-2.5 inline-block text-sm font-medium text-zinc-200 hover:text-white">
-                            (t!(media_browse_discover)) " →"
+                        <a
+                            href=(href!(crate::app::discover))
+                            class="mt-2.5 inline-block text-sm font-medium text-zinc-200 hover:text-white"
+                        >
+                            (t!(media_browse_discover))
+                            " →"
                         </a>
                     </div>
                 } else {
-                    <div class="divide-y divide-zinc-800/70 rounded-xl border border-zinc-800/80 bg-zinc-900/40">
+                    <div
+                        class="divide-y divide-zinc-800/70 rounded-xl border border-zinc-800/80 bg-zinc-900/40"
+                    >
                         for req in &list {
-                            let poster = state.tmdb.poster_url(req.poster_path.as_deref(), "w154");
+                            let poster = state.tmdb.poster_url(
+                                req.poster_path.as_deref(),
+                                "w154",
+                            );
                             let detail_href = if req.media_type == "movie" {
                                 href!(
                                     crate::app::movie::tmdb_id::page,
-                                    crate::app::movie::tmdb_id::tmdb_id: req.tmdb_id
+                                    crate::app::movie::tmdb_id::tmdb_id: req.tmdb_id,
+                                ).resolve(
+                                    cx,
                                 )
-                                .resolve(cx)
                             } else {
                                 href!(
                                     crate::app::tv::tmdb_id::page,
-                                    crate::app::tv::tmdb_id::tmdb_id: req.tmdb_id
+                                    crate::app::tv::tmdb_id::tmdb_id: req.tmdb_id,
+                                ).resolve(
+                                    cx,
                                 )
-                                .resolve(cx)
                             };
                             let seasons = req.parsed_seasons();
                             let episodes = req.parsed_episodes();
@@ -150,60 +166,115 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             } else {
                                 t!(media_series).resolve(cx).into_owned()
                             };
-                            let reviewed_text = req.reviewer_username.as_deref().map(|rev| {
-                                t!(requests_reviewed_by, reviewer: rev).resolve(cx).into_owned()
-                            });
+                            let reviewed_text = req
+                                .reviewer_username
+                                .as_deref()
+                                .map(
+                                    |rev| {
+                                        t!(requests_reviewed_by, reviewer: rev)
+                                            .resolve(cx)
+                                            .into_owned()
+                                    },
+                                );
 
-                            <div class="flex flex-col gap-4 p-4 transition hover:bg-zinc-900/70 sm:flex-row sm:items-center sm:justify-between">
+                            <div
+                                class="flex flex-col gap-4 p-4 transition hover:bg-zinc-900/70 sm:flex-row sm:items-center sm:justify-between"
+                            >
                                 <div class="flex items-center gap-4">
-                                    <a href=(detail_href.clone()) class="h-16 w-11 shrink-0 overflow-hidden rounded-md bg-zinc-800 ring-1 ring-white/[0.08]">
+                                    <a
+                                        href=(detail_href.clone())
+                                        class="h-16 w-11 shrink-0 overflow-hidden rounded-md bg-zinc-800 ring-1 ring-white/[0.08]"
+                                    >
                                         if let Some(p) = poster {
-                                            <img src=(p) alt=(&req.title) class="h-full w-full object-cover">
+                                            <img
+                                                src=(p)
+                                                alt=(&req.title)
+                                                class="h-full w-full object-cover"
+                                            >
                                         }
                                     </a>
                                     <div class="min-w-0 space-y-1">
                                         <div class="flex flex-wrap items-center gap-2">
-                                            <a href=(detail_href) class="text-sm font-semibold text-zinc-100 transition hover:text-white">
+                                            <a
+                                                href=(detail_href)
+                                                class="text-sm font-semibold text-zinc-100 transition hover:text-white"
+                                            >
                                                 (&req.title)
                                             </a>
                                             if let Some(y) = req.year {
-                                                <span class="font-mono text-xs tabular-nums text-zinc-500">(y)</span>
+                                                <span class="font-mono text-xs tabular-nums text-zinc-500">
+                                                    (y)
+                                                </span>
                                             }
-                                            <span class="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-400">
+                                            <span
+                                                class="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-400"
+                                            >
                                                 (&media_label)
                                             </span>
                                             status_badge(status: &req.status)
                                         </div>
 
-                                        <div class="flex flex-wrap items-center gap-2.5 text-xs text-zinc-400">
-                                            <span>(t!(requests_by)) " " <strong class="font-medium text-zinc-200">(&req.requester_username)</strong></span>
+                                        <div
+                                            class="flex flex-wrap items-center gap-2.5 text-xs text-zinc-400"
+                                        >
+                                            <span>
+                                                (t!(requests_by))
+                                                " "
+                                                <strong class="font-medium text-zinc-200">
+                                                    (&req.requester_username)
+                                                </strong>
+                                            </span>
                                             if !seasons.is_empty() {
-                                                <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
-                                                    (t!(requests_seasons_prefix)) " "
-                                                    (seasons.iter().map(|s| format!("S{s:02}")).collect::<Vec<_>>().join(", "))
+                                                <span
+                                                    class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300"
+                                                >
+                                                    (t!(requests_seasons_prefix))
+                                                    " "
+                                                    (seasons
+                                                        .iter()
+                                                        .map(|s| format!("S{s:02}"))
+                                                        .collect::<Vec<_>>()
+                                                        .join(", "))
                                                 </span>
                                             }
                                             if !episodes.is_empty() {
-                                                <span class="rounded bg-sky-500/10 px-1.5 py-0.5 font-mono text-[11px] text-sky-300">
-                                                    (t!(requests_episodes_prefix)) " "
-                                                    (episodes.iter().map(|e| e.code()).collect::<Vec<_>>().join(", "))
+                                                <span
+                                                    class="rounded bg-sky-500/10 px-1.5 py-0.5 font-mono text-[11px] text-sky-300"
+                                                >
+                                                    (t!(requests_episodes_prefix))
+                                                    " "
+                                                    (episodes
+                                                        .iter()
+                                                        .map(|e| e.code())
+                                                        .collect::<Vec<_>>()
+                                                        .join(", "))
                                                 </span>
                                             }
                                             if let Some(ref rev_text) = reviewed_text {
-                                                <span>"· " (rev_text)</span>
+                                                <span>
+                                                    "· "
+                                                    (rev_text)
+                                                </span>
                                             }
                                         </div>
 
                                         if let Some(ref note) = req.note {
                                             if !note.is_empty() {
-                                                <p class="text-xs text-zinc-400">"“" (note) "”"</p>
+                                                <p class="text-xs text-zinc-400">
+                                                    "“"
+                                                    (note)
+                                                    "”"
+                                                </p>
                                             }
                                         }
                                     </div>
                                 </div>
 
                                 <div class="flex flex-wrap items-center gap-2">
-                                    if user.is_admin() && (req.status == "pending" || req.status == "approved" || req.status == "failed") {
+                                    if user.is_admin()
+                                        && (req.status == "pending"
+                                                || req.status == "approved"
+                                                || req.status == "failed") {
                                         <form method="POST" action=(href!(approve))>
                                             <input type="hidden" name="request_id" value=(req.id)>
                                             <input type="hidden" name="auto_search" value="true">

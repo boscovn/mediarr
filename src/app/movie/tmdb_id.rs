@@ -78,16 +78,19 @@ async fn load_movie_details(cx: &Cx, id: i64) -> std::result::Result<MovieDetail
         .map_err(|err| (err.to_string(), is_not_found_error(&err)))
 }
 
-#[page(with(Metadata::from_fn(async |cx| {
-    if current_user(cx).await.ok().and_then(|u| u.as_ref()).is_some()
-        && let Ok(&id) = tmdb_id(cx)
-        && let Ok(movie) = load_movie_details(cx, id).await
-        && !movie.title.is_empty()
-    {
-        return Ok(Metadata::new().title(format!("{} — Mediarr", movie.title)));
-    }
-    Ok(Metadata::new().title(t!(title_movie)))
-})))]
+#[page(
+    with(Metadata::from_fn(
+        async |cx| {
+            if current_user(cx).await.ok().and_then(|u| u.as_ref()).is_some()
+                && let Ok(&id) = tmdb_id(cx)
+                && let Ok(movie) = load_movie_details(cx, id).await
+                && !movie.title.is_empty() {
+                return Ok(Metadata::new().title(format!("{} — Mediarr", movie.title)));
+            }
+            Ok(Metadata::new().title(t!(title_movie)))
+        },
+    ))
+)]
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let id = *tmdb_id(cx)?;
@@ -132,88 +135,150 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             active: "movies",
             match tmdb_details {
                 Err((err_str, _)) => {
-                    let err_text = t!(movie_load_error, error: err_str.as_str()).resolve(cx).into_owned();
+                    let err_text = t!(movie_load_error, error: err_str.as_str())
+                        .resolve(cx)
+                        .into_owned();
                     <div class="space-y-4">
                         alert_box(kind: "error", message: &err_text)
-                        <a href=(href!(crate::app::discover)) class="text-sm text-zinc-300 hover:text-white">
-                            "← " (t!(media_back_discover))
+                        <a
+                            href=(href!(crate::app::discover))
+                            class="text-sm text-zinc-300 hover:text-white"
+                        >
+                            "← "
+                            (t!(media_back_discover))
                         </a>
                     </div>
                 }
                 Ok(movie) => {
-                    let poster = state.tmdb.poster_url(movie.poster_path.as_deref(), "w500");
-                    let backdrop = state.tmdb.backdrop_url(movie.backdrop_path.as_deref());
+                    let poster = state.tmdb.poster_url(
+                        movie.poster_path.as_deref(),
+                        "w500",
+                    );
+                    let backdrop = state.tmdb.backdrop_url(
+                        movie.backdrop_path.as_deref(),
+                    );
                     let year = movie.year();
                     let runtime = movie.runtime;
                     let imdb_id = movie.imdb_id();
                     let orig_lang_code = movie
                         .original_language
                         .as_deref()
-                        .or_else(|| local_movie.as_ref().and_then(|m| m.original_language.as_deref()))
+                        .or_else(
+                            || local_movie
+                                    .as_ref()
+                                    .and_then(|m| m.original_language.as_deref()),
+                        )
                         .and_then(normalize_language_code);
-                    let orig_lang_badge = orig_lang_code.as_deref().map(|code| {
-                        let name = language_display_name(code, &ui_locale);
-                        strip_isolates(&t!(lang_original_badge, lang: name.as_str()).resolve(cx))
-                    });
+                    let orig_lang_badge = orig_lang_code
+                        .as_deref()
+                        .map(
+                            |code| {
+                                let name = language_display_name(code, &ui_locale);
+                                strip_isolates(
+                                    &t!(lang_original_badge, lang: name.as_str()).resolve(cx),
+                                )
+                            },
+                        );
                     let audio_summary = format_preference_summary(
                         &effective_lang,
                         orig_lang_code.as_deref(),
                         &ui_locale,
                     );
-                    let audio_badge_text =
-                        strip_isolates(&t!(lang_audio_label, summary: audio_summary.as_str()).resolve(cx));
+                    let audio_badge_text = strip_isolates(
+                        &t!(lang_audio_label, summary: audio_summary.as_str()).resolve(
+                            cx,
+                        ),
+                    );
 
                     <div class="space-y-6">
                         if let Some(ref fl) = flash {
                             alert_box(kind: fl.kind.as_str(), message: &fl.message)
                         }
 
-                        <section class="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900">
+                        <section
+                            class="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900"
+                        >
                             if let Some(bg) = backdrop {
                                 <div class="absolute inset-0">
-                                    <img src=(bg) alt="" class="h-full w-full object-cover opacity-35">
-                                    <div class="absolute inset-0 bg-gradient-to-r from-zinc-950 via-zinc-950/90 to-zinc-950/45"></div>
-                                    <div class="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/35 to-transparent"></div>
+                                    <img
+                                        src=(bg)
+                                        alt=""
+                                        class="h-full w-full object-cover opacity-35"
+                                    >
+                                    <div
+                                        class="absolute inset-0 bg-gradient-to-r from-zinc-950 via-zinc-950/90 to-zinc-950/45"
+                                    ></div>
+                                    <div
+                                        class="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/35 to-transparent"
+                                    ></div>
                                 </div>
                             }
 
-                            <div class="relative flex flex-col gap-6 p-6 md:flex-row md:items-end md:p-8">
-                                <div class="w-36 shrink-0 overflow-hidden rounded-xl bg-zinc-900 ring-1 ring-white/10 shadow-xl shadow-black/50 md:w-44">
+                            <div
+                                class="relative flex flex-col gap-6 p-6 md:flex-row md:items-end md:p-8"
+                            >
+                                <div
+                                    class="w-36 shrink-0 overflow-hidden rounded-xl bg-zinc-900 ring-1 ring-white/10 shadow-xl shadow-black/50 md:w-44"
+                                >
                                     if let Some(p) = poster {
-                                        <img src=(p) alt=(&movie.title) class="aspect-[2/3] w-full object-cover">
+                                        <img
+                                            src=(p)
+                                            alt=(&movie.title)
+                                            class="aspect-[2/3] w-full object-cover"
+                                        >
                                     } else {
-                                        <div class="flex aspect-[2/3] items-center justify-center text-xs text-zinc-500">
+                                        <div
+                                            class="flex aspect-[2/3] items-center justify-center text-xs text-zinc-500"
+                                        >
                                             (t!(media_no_poster))
                                         </div>
                                     }
                                 </div>
 
-                                <div class="flex flex-1 flex-col justify-between space-y-4">
+                                <div
+                                    class="flex flex-1 flex-col justify-between space-y-4"
+                                >
                                     <div class="space-y-2.5">
-                                        <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-zinc-400">
-                                            <span class="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-200">
+                                        <div
+                                            class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-zinc-400"
+                                        >
+                                            <span
+                                                class="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-200"
+                                            >
                                                 (t!(media_movie))
                                             </span>
                                             if let Some(ref st) = current_status {
                                                 status_badge(status: st)
                                             }
                                             if let Some(ref ol) = orig_lang_badge {
-                                                <span class="rounded-md border border-zinc-700/80 bg-zinc-950/70 px-2 py-0.5 text-[11px] font-medium text-zinc-200">
+                                                <span
+                                                    class="rounded-md border border-zinc-700/80 bg-zinc-950/70 px-2 py-0.5 text-[11px] font-medium text-zinc-200"
+                                                >
                                                     (ol)
                                                 </span>
                                             }
                                             if let Some(y) = year {
-                                                <span class="font-mono tabular-nums text-zinc-300">(y)</span>
+                                                <span class="font-mono tabular-nums text-zinc-300">
+                                                    (y)
+                                                </span>
                                             }
                                             if let Some(rt) = runtime {
-                                                <span class="font-mono tabular-nums text-zinc-300">(t!(media_minutes, count: rt))</span>
+                                                <span class="font-mono tabular-nums text-zinc-300">
+                                                    (t!(media_minutes, count: rt))
+                                                </span>
                                             }
                                             if movie.vote_average > 0.0 {
-                                                <span class="font-mono font-medium tabular-nums text-zinc-200">(format!("★ {:.1}", movie.vote_average))</span>
+                                                <span
+                                                    class="font-mono font-medium tabular-nums text-zinc-200"
+                                                >
+                                                    (format!("★ {:.1}", movie.vote_average))
+                                                </span>
                                             }
                                         </div>
 
-                                        <h1 class="text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+                                        <h1
+                                            class="text-3xl font-semibold tracking-tight text-white sm:text-4xl"
+                                        >
                                             (&movie.title)
                                         </h1>
 
@@ -226,7 +291,9 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                         if !movie.genres.is_empty() {
                                             <div class="flex flex-wrap gap-1.5 pt-0.5">
                                                 for g in &movie.genres {
-                                                    <span class="rounded-md border border-zinc-800 bg-zinc-950/60 px-2.5 py-0.5 text-xs text-zinc-300">
+                                                    <span
+                                                        class="rounded-md border border-zinc-800 bg-zinc-950/60 px-2.5 py-0.5 text-xs text-zinc-300"
+                                                    >
                                                         (&g.name)
                                                     </span>
                                                 }
@@ -242,11 +309,15 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                         </p>
 
                                         <div class="flex flex-wrap items-center gap-2 text-xs">
-                                            <span class="rounded-md border border-zinc-800 bg-zinc-950/75 px-2.5 py-1 text-zinc-300">
+                                            <span
+                                                class="rounded-md border border-zinc-800 bg-zinc-950/75 px-2.5 py-1 text-zinc-300"
+                                            >
                                                 (&audio_badge_text)
                                             </span>
                                             if !current_override.is_empty() {
-                                                <span class="rounded-md bg-amber-500/12 px-2 py-1 text-[11px] font-medium text-amber-300">
+                                                <span
+                                                    class="rounded-md bg-amber-500/12 px-2 py-1 text-[11px] font-medium text-amber-300"
+                                                >
                                                     (t!(lang_source_override))
                                                 </span>
                                             }
@@ -254,8 +325,12 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
                                         if let Some(ref lm) = local_movie {
                                             if let Some(ref path) = lm.file_path {
-                                                <div class="inline-block rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-1.5 font-mono text-xs text-emerald-300">
-                                                    (t!(library_path_prefix)) " · " (path)
+                                                <div
+                                                    class="inline-block rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-1.5 font-mono text-xs text-emerald-300"
+                                                >
+                                                    (t!(library_path_prefix))
+                                                    " · "
+                                                    (path)
                                                 </div>
                                             }
                                         }
@@ -293,7 +368,11 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                 @click=$(|_e| search_open.set(!search_open.get()))
                                                 class="h-9 rounded-lg border border-zinc-800 bg-zinc-900/90 px-3.5 text-sm font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
                                             >
-                                                $(if search_open.get() { hide_releases_label } else { search_prowlarr_label })
+                                                $(if search_open.get() {
+                                                    hide_releases_label
+                                                } else {
+                                                    search_prowlarr_label
+                                                })
                                             </button>
                                         }
 
@@ -317,13 +396,12 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 action: &lang_action,
                                 original_language: orig_lang_code.as_deref(),
                                 current_override: &current_override,
-                                effective: &effective_lang,
+                                effective: &effective_lang
                             )
-
                             movie_releases_shard(
                                 tmdb_id: id,
                                 active: $(search_open.get()),
-                                search_open: search_open.clone(),
+                                search_open: search_open.clone()
                             )
                         }
                     </div>
@@ -538,10 +616,16 @@ async fn movie_releases_shard(
             (live! {
                 let close_loading = search_open.clone();
                 emit! {
-                    <section class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5">
-                        <div class="flex items-start justify-between gap-3 border-b border-zinc-800/80 pb-3">
+                    <section
+                        class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5"
+                    >
+                        <div
+                            class="flex items-start justify-between gap-3 border-b border-zinc-800/80 pb-3"
+                        >
                             <div>
-                                <h2 class="text-base font-semibold tracking-tight text-zinc-100">
+                                <h2
+                                    class="text-base font-semibold tracking-tight text-zinc-100"
+                                >
                                     (t!(releases_title))
                                 </h2>
                                 <p class="mt-0.5 text-xs text-zinc-400">
@@ -578,37 +662,46 @@ async fn movie_releases_shard(
                     .unwrap_or_default();
                 let lang_pref = local_override.resolve(&state.config.media.languages);
 
-                let res: std::result::Result<Vec<ScoredRelease>, String> =
-                    match state.tmdb.movie_details(tmdb_id).await {
-                        Ok(details) => requests::search_movie_releases(
-                            state,
-                            &details.title,
-                            details.original_title.as_deref(),
-                            details.year(),
-                            details.imdb_id().as_deref(),
-                            details.original_language.as_deref(),
-                            &lang_pref,
-                        )
-                        .await
-                        .map_err(|e| {
+                let res: std::result::Result<Vec<ScoredRelease>, String> = match state.tmdb.movie_details(
+                    tmdb_id,
+                ).await {
+                    Ok(details) => requests::search_movie_releases(
+                        state,
+                        &details.title,
+                        details.original_title.as_deref(),
+                        details.year(),
+                        details.imdb_id().as_deref(),
+                        details.original_language.as_deref(),
+                        &lang_pref,
+                    ).await.map_err(
+                        |e| {
                             let msg = e.to_string();
                             t!(releases_prowlarr_error, error: msg.as_str())
                                 .resolve(cx)
                                 .into_owned()
-                        }),
-                        Err(err) => {
-                            let msg = err.to_string();
-                            Err(t!(releases_tmdb_error, error: msg.as_str())
+                        },
+                    ),
+                    Err(err) => {
+                        let msg = err.to_string();
+                        Err(
+                            t!(releases_tmdb_error, error: msg.as_str())
                                 .resolve(cx)
-                                .into_owned())
-                        }
-                    };
+                                .into_owned(),
+                        )
+                    }
+                };
 
                 emit! {
-                    <section class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5">
-                        <div class="flex items-start justify-between gap-3 border-b border-zinc-800/80 pb-3">
+                    <section
+                        class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5"
+                    >
+                        <div
+                            class="flex items-start justify-between gap-3 border-b border-zinc-800/80 pb-3"
+                        >
                             <div>
-                                <h2 class="text-base font-semibold tracking-tight text-zinc-100">
+                                <h2
+                                    class="text-base font-semibold tracking-tight text-zinc-100"
+                                >
                                     (t!(releases_title))
                                 </h2>
                                 <p class="mt-0.5 text-xs text-zinc-400">
@@ -629,19 +722,25 @@ async fn movie_releases_shard(
                                 alert_box(kind: "error", message: &err)
                             }
                             Ok(_list) if _list.is_empty() => {
-                                <p class="py-3 text-sm text-zinc-400">(t!(releases_none))</p>
+                                <p class="py-3 text-sm text-zinc-400">
+                                    (t!(releases_none))
+                                </p>
                             }
                             Ok(list) => {
                                 <div class="overflow-x-auto">
                                     <table class="w-full text-left text-sm">
-                                        <thead class="border-b border-zinc-800 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                                        <thead
+                                            class="border-b border-zinc-800 text-[11px] font-medium uppercase tracking-wider text-zinc-500"
+                                        >
                                             <tr>
                                                 <th class="py-2.5 pr-4">(t!(releases_col_release))</th>
                                                 <th class="px-3 py-2.5">(t!(releases_col_indexer))</th>
                                                 <th class="px-3 py-2.5">(t!(releases_col_size))</th>
                                                 <th class="px-3 py-2.5">(t!(releases_col_seeds))</th>
                                                 <th class="px-3 py-2.5">(t!(releases_col_score))</th>
-                                                <th class="py-2.5 pl-3 text-right">(t!(releases_col_action))</th>
+                                                <th class="py-2.5 pl-3 text-right">
+                                                    (t!(releases_col_action))
+                                                </th>
                                             </tr>
                                         </thead>
                                         <tbody class="divide-y divide-zinc-800/60">
@@ -649,40 +748,93 @@ async fn movie_releases_shard(
                                                 let seeders = scored.release.seeder_count();
                                                 <tr class="transition hover:bg-zinc-900/80">
                                                     <td class="py-3 pr-4">
-                                                        <div class="text-sm font-medium text-zinc-100">(&scored.release.title)</div>
+                                                        <div class="text-sm font-medium text-zinc-100">
+                                                            (&scored.release.title)
+                                                        </div>
                                                         <div class="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
                                                             if let Some(ref res_tag) = scored.meta.resolution {
-                                                                <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">(res_tag)</span>
+                                                                <span
+                                                                    class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200"
+                                                                >
+                                                                    (res_tag)
+                                                                </span>
                                                             }
                                                             if let Some(ref src) = scored.meta.source {
-                                                                <span class="rounded bg-zinc-800/80 px-1.5 py-0.5 text-zinc-300">(src)</span>
+                                                                <span
+                                                                    class="rounded bg-zinc-800/80 px-1.5 py-0.5 text-zinc-300"
+                                                                >
+                                                                    (src)
+                                                                </span>
                                                             }
                                                             if let Some(ref codec) = scored.meta.codec {
-                                                                <span class="rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-zinc-400">(codec)</span>
+                                                                <span
+                                                                    class="rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-zinc-400"
+                                                                >
+                                                                    (codec)
+                                                                </span>
                                                             }
                                                             detected_audio_badges(audio: &scored.meta.audio)
                                                             if scored.rejected {
-                                                                <span class="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300">(t!(releases_rejected))</span>
+                                                                <span
+                                                                    class="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300"
+                                                                >
+                                                                    (t!(releases_rejected))
+                                                                </span>
                                                             }
                                                         </div>
                                                     </td>
-                                                    <td class="whitespace-nowrap px-3 py-3 text-xs text-zinc-400">(&scored.release.indexer)</td>
-                                                    <td class="whitespace-nowrap px-3 py-3 font-mono text-xs tabular-nums text-zinc-300">(format_bytes(scored.release.size))</td>
-                                                    <td class=(class!(
-                                                        "whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums",
-                                                        "text-emerald-400" if seeders > 0 else "text-red-400"
-                                                    ))>
+                                                    <td
+                                                        class="whitespace-nowrap px-3 py-3 text-xs text-zinc-400"
+                                                    >
+                                                        (&scored.release.indexer)
+                                                    </td>
+                                                    <td
+                                                        class="whitespace-nowrap px-3 py-3 font-mono text-xs tabular-nums text-zinc-300"
+                                                    >
+                                                        (format_bytes(scored.release.size))
+                                                    </td>
+                                                    <td
+                                                        class=(class!(
+                                                            "whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums",
+                                                            "text-emerald-400" if seeders > 0 else "text-red-400",
+                                                        ))
+                                                    >
                                                         (seeders)
                                                     </td>
-                                                    <td class="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums text-zinc-200">(scored.score)</td>
+                                                    <td
+                                                        class="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums text-zinc-200"
+                                                    >
+                                                        (scored.score)
+                                                    </td>
                                                     <td class="whitespace-nowrap py-3 pl-3 text-right">
-                                                        if let Some(dl_url) = scored.release.preferred_download_link() {
-                                                            <form method="POST" action=(href!(grab_movie, tmdb_id: tmdb_id))>
-                                                                <input type="hidden" name="title" value=(&scored.release.title)>
-                                                                <input type="hidden" name="indexer" value=(&scored.release.indexer)>
+                                                        if let Some(dl_url) = scored.release.preferred_download_link(
+
+                                                        ) {
+                                                            <form
+                                                                method="POST"
+                                                                action=(href!(grab_movie, tmdb_id: tmdb_id))
+                                                            >
+                                                                <input
+                                                                    type="hidden"
+                                                                    name="title"
+                                                                    value=(&scored.release.title)
+                                                                >
+                                                                <input
+                                                                    type="hidden"
+                                                                    name="indexer"
+                                                                    value=(&scored.release.indexer)
+                                                                >
                                                                 <input type="hidden" name="download_url" value=(dl_url)>
-                                                                <input type="hidden" name="info_hash" value=(scored.release.info_hash.as_deref().unwrap_or(""))>
-                                                                <input type="hidden" name="size_bytes" value=(scored.release.size)>
+                                                                <input
+                                                                    type="hidden"
+                                                                    name="info_hash"
+                                                                    value=(scored.release.info_hash.as_deref().unwrap_or(""))
+                                                                >
+                                                                <input
+                                                                    type="hidden"
+                                                                    name="size_bytes"
+                                                                    value=(scored.release.size)
+                                                                >
                                                                 <button
                                                                     type="submit"
                                                                     class="rounded-md bg-zinc-100 px-3 py-1 text-xs font-medium text-zinc-950 transition hover:bg-white"

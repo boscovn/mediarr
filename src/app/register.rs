@@ -35,11 +35,13 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let disabled_msg = t!(register_disabled).resolve(cx).into_owned();
 
     Ok(view! {
-        <div class="flex min-h-screen items-center justify-center bg-zinc-950 px-4 py-12">
-            <div class="w-full max-w-sm space-y-6 rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-8">
-                <div class="flex justify-end">
-                    locale_switcher()
-                </div>
+        <div
+            class="flex min-h-screen items-center justify-center bg-zinc-950 px-4 py-12"
+        >
+            <div
+                class="w-full max-w-sm space-y-6 rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-8"
+            >
+                <div class="flex justify-end">locale_switcher()</div>
 
                 <div class="space-y-1.5 text-center">
                     <img
@@ -48,7 +50,11 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         class="mx-auto mb-3 h-10 w-10 rounded-xl"
                     >
                     <h1 class="text-xl font-semibold tracking-tight text-zinc-50">
-                        if user_count == 0 { (t!(register_title_admin)) } else { (t!(register_title_user)) }
+                        if user_count == 0 {
+                            (t!(register_title_admin))
+                        } else {
+                            (t!(register_title_user))
+                        }
                     </h1>
                     <p class="text-sm text-zinc-400">
                         if user_count == 0 {
@@ -64,14 +70,14 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 }
 
                 if !allowed {
-                    alert_box(
-                        kind: "warning",
-                        message: &disabled_msg,
-                    )
+                    alert_box(kind: "warning", message: &disabled_msg)
                 } else {
                     <form method="POST" action=(href!(submit)) class="space-y-4">
                         <div>
-                            <label for="register-email" class="block text-xs font-medium text-zinc-400">
+                            <label
+                                for="register-email"
+                                class="block text-xs font-medium text-zinc-400"
+                            >
                                 (t!(register_email))
                             </label>
                             <input
@@ -84,7 +90,10 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             >
                         </div>
                         <div>
-                            <label for="register-username" class="block text-xs font-medium text-zinc-400">
+                            <label
+                                for="register-username"
+                                class="block text-xs font-medium text-zinc-400"
+                            >
                                 (t!(register_username))
                             </label>
                             <input
@@ -97,7 +106,10 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             >
                         </div>
                         <div>
-                            <label for="register-password" class="block text-xs font-medium text-zinc-400">
+                            <label
+                                for="register-password"
+                                class="block text-xs font-medium text-zinc-400"
+                            >
                                 (t!(register_password))
                             </label>
                             <input
@@ -120,8 +132,12 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 }
 
                 <p class="text-center text-xs text-zinc-400">
-                    (t!(register_have_account)) " "
-                    <a href=(href!(crate::app::login::page)) class="font-medium text-zinc-100 hover:underline">
+                    (t!(register_have_account))
+                    " "
+                    <a
+                        href=(href!(crate::app::login::page))
+                        class="font-medium text-zinc-100 hover:underline"
+                    >
                         (t!(login_submit))
                     </a>
                 </p>

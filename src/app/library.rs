@@ -76,10 +76,10 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             <div class="space-y-8">
                 <div class="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                        <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">(t!(nav_library))</h1>
-                        <p class="mt-1 text-sm text-zinc-400">
-                            (t!(library_subtitle))
-                        </p>
+                        <h1 class="text-2xl font-semibold tracking-tight text-zinc-50">
+                            (t!(nav_library))
+                        </h1>
+                        <p class="mt-1 text-sm text-zinc-400">(t!(library_subtitle))</p>
                     </div>
 
                     if user.is_admin() {
@@ -100,16 +100,26 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
                 <section class="space-y-4">
                     <div class="flex items-baseline gap-2.5">
-                        <h2 class="text-base font-semibold tracking-tight text-zinc-100">(t!(nav_movies))</h2>
-                        <span class="font-mono text-xs tabular-nums text-zinc-500">(movie_cards.len())</span>
+                        <h2
+                            class="text-base font-semibold tracking-tight text-zinc-100"
+                        >
+                            (t!(nav_movies))
+                        </h2>
+                        <span class="font-mono text-xs tabular-nums text-zinc-500">
+                            (movie_cards.len())
+                        </span>
                     </div>
 
                     if movie_cards.is_empty() {
-                        <p class="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-8 text-sm text-zinc-400">
+                        <p
+                            class="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-8 text-sm text-zinc-400"
+                        >
                             (t!(movies_empty_all))
                         </p>
                     } else {
-                        <div class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                        <div
+                            class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
+                        >
                             for (item, status) in &movie_cards {
                                 media_card(item: item, local_status: Some(status.as_str()))
                             }
@@ -119,16 +129,26 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
                 <section class="space-y-4">
                     <div class="flex items-baseline gap-2.5">
-                        <h2 class="text-base font-semibold tracking-tight text-zinc-100">(t!(nav_tv))</h2>
-                        <span class="font-mono text-xs tabular-nums text-zinc-500">(show_cards.len())</span>
+                        <h2
+                            class="text-base font-semibold tracking-tight text-zinc-100"
+                        >
+                            (t!(nav_tv))
+                        </h2>
+                        <span class="font-mono text-xs tabular-nums text-zinc-500">
+                            (show_cards.len())
+                        </span>
                     </div>
 
                     if show_cards.is_empty() {
-                        <p class="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-8 text-sm text-zinc-400">
+                        <p
+                            class="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-8 text-sm text-zinc-400"
+                        >
                             (t!(library_series_empty))
                         </p>
                     } else {
-                        <div class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                        <div
+                            class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
+                        >
                             for (item, status) in &show_cards {
                                 media_card(item: item, local_status: Some(status.as_str()))
                             }
