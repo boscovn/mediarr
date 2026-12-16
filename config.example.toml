@@ -158,6 +158,16 @@ category_tv = "mediarr-tv"
 poll_interval_seconds = 15
 auto_import = true
 
+[monitoring]
+# Enable background TMDB metadata refresh and automatic Prowlarr search for newly aired monitored TV episodes.
+enabled = true
+# How often to refresh TMDB metadata for tracked TV shows (discovers newly announced episodes in monitored seasons).
+metadata_refresh_interval_minutes = 360 # 6 hours
+# How often to search Prowlarr for monitored, aired, missing TV episodes and auto-grab the best release.
+episode_search_interval_minutes = 60 # 1 hour
+# Minimum delay after an episode's TMDB air date before auto-searching (0 = same UTC day, 1 = next day, etc.).
+air_date_delay_days = 0
+
 [notifications.ntfy]
 # Push notifications via ntfy.sh or a self-hosted ntfy server.
 enabled = false

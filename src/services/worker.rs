@@ -2,58 +2,130 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{debug, error, info, warn};
 
 use crate::db::{downloads, media, requests};
-use crate::services::{importer, notifications};
+use crate::services::{importer, monitor, notifications};
 use crate::state::AppState;
 
 const MISSING_TORRENT_GRACE_SECONDS: i64 = 60;
+const INITIAL_METADATA_REFRESH_DELAY_SECONDS: u64 = 60;
+const INITIAL_EPISODE_SEARCH_DELAY_SECONDS: u64 = 90;
 
 pub fn spawn_background_worker(
     state: AppState,
-    mut shutdown_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let interval_secs = state
-            .config
-            .downloads
-            .qbittorrent
-            .poll_interval_seconds
-            .max(5);
-        info!(
-            interval_secs,
-            "Background qBittorrent poller & importer started"
-        );
+        let qbit_fut = run_qbittorrent_loop(state.clone(), shutdown_rx.clone());
+        let monitor_fut = run_tv_monitor_loop(state, shutdown_rx);
+        tokio::join!(qbit_fut, monitor_fut);
+    })
+}
 
-        loop {
-            if *shutdown_rx.borrow() {
-                break;
+async fn run_qbittorrent_loop(state: AppState, mut shutdown_rx: watch::Receiver<bool>) {
+    let interval_secs = state
+        .config
+        .downloads
+        .qbittorrent
+        .poll_interval_seconds
+        .max(5);
+    info!(
+        interval_secs,
+        "Background qBittorrent poller & importer started"
+    );
+
+    loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(interval_secs)) => {}
+            _ = state.worker_notify.notified() => {
+                debug!("Background worker woken immediately");
             }
-
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(interval_secs)) => {}
-                _ = state.worker_notify.notified() => {
-                    debug!("Background worker woken immediately");
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
                 }
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
-                        break;
-                    }
-                }
-            }
-
-            if *shutdown_rx.borrow() {
-                break;
-            }
-
-            if let Err(err) = sync_downloads_once(&state).await {
-                warn!(error = %err, "Error during qBittorrent download sync");
             }
         }
 
-        info!("Background qBittorrent poller & importer stopped cleanly");
-    })
+        if *shutdown_rx.borrow() {
+            break;
+        }
+
+        if let Err(err) = sync_downloads_once(&state).await {
+            warn!(error = %err, "Error during qBittorrent download sync");
+        }
+    }
+
+    info!("Background qBittorrent poller & importer stopped cleanly");
+}
+
+async fn run_tv_monitor_loop(state: AppState, mut shutdown_rx: watch::Receiver<bool>) {
+    if !state.config.monitoring.enabled {
+        info!("Background TV episode monitor is disabled in config.toml");
+        return;
+    }
+
+    let refresh_mins = state
+        .config
+        .monitoring
+        .metadata_refresh_interval_minutes
+        .max(1);
+    let search_mins = state
+        .config
+        .monitoring
+        .episode_search_interval_minutes
+        .max(1);
+
+    let mut metadata_interval = tokio::time::interval_at(
+        Instant::now() + Duration::from_secs(INITIAL_METADATA_REFRESH_DELAY_SECONDS),
+        Duration::from_secs(refresh_mins * 60),
+    );
+    metadata_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    let mut search_interval = tokio::time::interval_at(
+        Instant::now() + Duration::from_secs(INITIAL_EPISODE_SEARCH_DELAY_SECONDS),
+        Duration::from_secs(search_mins * 60),
+    );
+    search_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    info!(
+        metadata_refresh_minutes = refresh_mins,
+        episode_search_minutes = search_mins,
+        air_date_delay_days = state.config.monitoring.air_date_delay_days,
+        "Background TV episode monitor started"
+    );
+
+    loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+
+        tokio::select! {
+            _ = metadata_interval.tick() => {
+                if let Err(err) = monitor::refresh_tv_metadata_once(&state).await {
+                    warn!(error = %err, "Error during background TV metadata refresh");
+                }
+            }
+            _ = search_interval.tick() => {
+                if let Err(err) = monitor::search_wanted_episodes_once(&state).await {
+                    warn!(error = %err, "Error during background TV wanted-episode search");
+                }
+            }
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+        }
+    }
+
+    info!("Background TV episode monitor stopped cleanly");
 }
 
 pub async fn sync_downloads_once(state: &AppState) -> anyhow::Result<()> {

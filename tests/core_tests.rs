@@ -11,8 +11,10 @@ use mediarr::integrations::tmdb::{MediaKind, TmdbClient};
 use mediarr::services::auth::{authenticate, register_user};
 use mediarr::services::importer::{
     import_download_with_min_bytes, map_download_path, parse_media_folder_name,
-    parse_season_episode, sanitize_filename, scan_libraries, scan_libraries_with_tmdb,
+    parse_season_episode, remove_movie_from_library, remove_tv_show_from_library,
+    sanitize_filename, scan_libraries, scan_libraries_with_tmdb,
 };
+use mediarr::services::monitor;
 use mediarr::services::requests;
 use mediarr::services::scorer::{
     ReleaseTarget, parse_release_title, pick_best_release, score_releases,
@@ -4176,4 +4178,579 @@ async fn library_scan_discovers_untracked_movies_and_tv_via_tmdb_and_skips_hidde
         .unwrap();
     assert_eq!(second.movies_matched, 0);
     assert_eq!(second.episodes_matched, 0);
+}
+
+#[test]
+fn monitoring_config_validates_intervals_and_air_date_helpers() {
+    let cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    assert!(cfg.monitoring.enabled);
+    assert_eq!(cfg.monitoring.metadata_refresh_interval_minutes, 360);
+    assert_eq!(cfg.monitoring.episode_search_interval_minutes, 60);
+    assert_eq!(cfg.monitoring.air_date_delay_days, 0);
+
+    let bad_refresh = r#"
+[monitoring]
+metadata_refresh_interval_minutes = 0
+"#;
+    assert!(
+        Config::parse_str(bad_refresh)
+            .unwrap_err()
+            .to_string()
+            .contains("metadata_refresh_interval_minutes")
+    );
+
+    let bad_search = r#"
+[monitoring]
+episode_search_interval_minutes = 0
+"#;
+    assert!(
+        Config::parse_str(bad_search)
+            .unwrap_err()
+            .to_string()
+            .contains("episode_search_interval_minutes")
+    );
+
+    let today = chrono::NaiveDate::from_ymd_opt(2025, 1, 24).unwrap();
+    let cutoff_0 = monitor::air_date_cutoff(today, 0);
+    let cutoff_1 = monitor::air_date_cutoff(today, 1);
+
+    assert!(monitor::is_episode_aired(Some("2025-01-24"), cutoff_0));
+    assert!(!monitor::is_episode_aired(Some("2025-01-24"), cutoff_1));
+    assert!(monitor::is_episode_aired(Some("2025-01-23"), cutoff_1));
+    assert!(!monitor::is_episode_aired(Some("2025-01-25"), cutoff_0));
+    assert!(!monitor::is_episode_aired(None, cutoff_0));
+    assert!(!monitor::is_episode_aired(Some(""), cutoff_0));
+
+    assert!(monitor::is_episode_future(Some("2025-01-25"), cutoff_0));
+    assert!(!monitor::is_episode_future(Some("2025-01-24"), cutoff_0));
+    assert!(!monitor::is_episode_future(None, cutoff_0));
+}
+
+#[tokio::test]
+async fn tv_monitor_discovers_new_episodes_and_grabs_only_aired_approved_ones() {
+    let tmdb_server = MockServer::start().await;
+    let prowlarr_server = MockServer::start().await;
+    let qbit_server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/tv/95396"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 95396,
+            "name": "Severance",
+            "original_language": "en",
+            "overview": "Work-life balance taken literally.",
+            "first_air_date": "2022-02-18",
+            "status": "Returning Series",
+            "number_of_seasons": 2,
+            "seasons": [
+                { "season_number": 1, "name": "Season 1", "episode_count": 4 },
+                { "season_number": 2, "name": "Season 2", "episode_count": 2 }
+            ]
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    // Season 1 now has 3 newly added episodes: E02 (aired today), E03 (next week), E04 (TBA)
+    Mock::given(method("GET"))
+        .and(path("/tv/95396/season/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "season_number": 1,
+            "name": "Season 1",
+            "episodes": [
+                { "season_number": 1, "episode_number": 1, "name": "Good News About Hell", "air_date": "2025-01-17" },
+                { "season_number": 1, "episode_number": 2, "name": "Half Loop", "air_date": "2025-01-24" },
+                { "season_number": 1, "episode_number": 3, "name": "In Perpetuity", "air_date": "2025-01-31" },
+                { "season_number": 1, "episode_number": 4, "name": "TBA Episode", "air_date": null }
+            ]
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .and(query_param("query", "Severance S01E02"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "guid": "ep2-tor",
+                "title": "Severance.S01E02.1080p.WEB-DL.x265-GRP",
+                "indexer": "TestIdx",
+                "indexerId": 1,
+                "size": 1500000000i64,
+                "seeders": 45,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "infoHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+        ])))
+        .mount(&prowlarr_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .and(query_param("query", "Severance S01E03"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "guid": "ep3-tor",
+                "title": "Severance.S01E03.1080p.WEB-DL.x265-GRP",
+                "indexer": "TestIdx",
+                "indexerId": 1,
+                "size": 1600000000i64,
+                "seeders": 60,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "infoHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+        ])))
+        .mount(&prowlarr_server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/add"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&qbit_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.metadata.tmdb.base_url = tmdb_server.uri();
+    cfg.metadata.tmdb.api_key = "test-tmdb".into();
+    cfg.indexers.prowlarr.url = prowlarr_server.uri();
+    cfg.indexers.prowlarr.api_key = "test-prowlarr".into();
+    cfg.downloads.qbittorrent.url = qbit_server.uri();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    let admin = users::create_user(&pool, "a@b.c", "admin", "hash", "admin", true, true)
+        .await
+        .unwrap();
+
+    // Seed show with only S01E01 known and already available, and an approved Season 1 request
+    let show = media::upsert_tv_show(
+        &pool,
+        &media::UpsertTvShow {
+            tmdb_id: 95396,
+            imdb_id: None,
+            title: "Severance".into(),
+            original_name: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            first_air_date: Some("2022-02-18".into()),
+            year: Some(2022),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: Some("Returning Series".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let season1 = media::upsert_season(
+        &pool,
+        &media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 1,
+            name: "Season 1".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: None,
+            episode_count: 1,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    media::upsert_episode(
+        &pool,
+        &media::UpsertEpisode {
+            tv_show_id: show.id,
+            season_id: season1.id,
+            season_number: 1,
+            episode_number: 1,
+            title: "Good News About Hell".into(),
+            overview: String::new(),
+            air_date: Some("2025-01-17".into()),
+            still_path: None,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    media::mark_episode_available(&pool, show.id, 1, 1, "/tv/Severance/S01E01.mkv")
+        .await
+        .unwrap();
+    media::recompute_tv_show_statuses(&pool, show.id)
+        .await
+        .unwrap();
+
+    let req = db_requests::create_request(
+        &pool,
+        admin.id,
+        "tv",
+        95396,
+        None,
+        Some(show.id),
+        Some(&[1]),
+        "available",
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Run full monitor cycle on 2025-01-24: discovers E02, E03, E04; grabs ONLY E02
+    let jan_24 = chrono::NaiveDate::from_ymd_opt(2025, 1, 24).unwrap();
+    let cycle = monitor::run_tv_monitor_cycle_at(&state, jan_24)
+        .await
+        .unwrap();
+    assert_eq!(cycle.metadata.shows_checked, 1);
+    assert_eq!(cycle.metadata.seasons_synced, 1);
+    assert_eq!(cycle.metadata.episodes_discovered, 3);
+    assert_eq!(cycle.search.episodes_searched, 1);
+    assert_eq!(cycle.search.torrents_grabbed, 1);
+
+    let eps = media::list_episodes(&pool, show.id).await.unwrap();
+    assert_eq!(eps.len(), 4);
+    assert_eq!(eps[0].status, "available");
+    assert_eq!(eps[1].status, "downloading");
+    assert_eq!(eps[2].status, "wanted");
+    assert_eq!(eps[3].status, "wanted");
+
+    // Request transitioned from `available` to `partially_available`
+    let req_after = db_requests::find_by_id(&pool, req.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(req_after.status, "partially_available");
+
+    // Re-running on the same day grabs 0 duplicates
+    let repeat = monitor::search_wanted_episodes_at(&state, jan_24)
+        .await
+        .unwrap();
+    assert_eq!(repeat.torrents_grabbed, 0);
+
+    // One week later (2025-01-31): E03 has now aired and gets grabbed automatically
+    let jan_31 = chrono::NaiveDate::from_ymd_opt(2025, 1, 31).unwrap();
+    let next_week = monitor::search_wanted_episodes_at(&state, jan_31)
+        .await
+        .unwrap();
+    assert_eq!(next_week.episodes_searched, 1);
+    assert_eq!(next_week.torrents_grabbed, 1);
+
+    let eps_after = media::list_episodes(&pool, show.id).await.unwrap();
+    assert_eq!(eps_after[2].status, "downloading");
+    assert_eq!(eps_after[3].status, "wanted");
+}
+
+#[tokio::test]
+async fn tv_monitor_never_grabs_pending_unapproved_tv_requests() {
+    let prowlarr_server = MockServer::start().await;
+    let qbit_server = MockServer::start().await;
+
+    // Prowlarr should never be called for a pending request
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&prowlarr_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.indexers.prowlarr.url = prowlarr_server.uri();
+    cfg.indexers.prowlarr.api_key = "test-prowlarr".into();
+    cfg.downloads.qbittorrent.url = qbit_server.uri();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    let regular_user = users::create_user(&pool, "u@b.c", "viewer", "hash", "user", false, false)
+        .await
+        .unwrap();
+
+    let show = media::upsert_tv_show(
+        &pool,
+        &media::UpsertTvShow {
+            tmdb_id: 124364,
+            imdb_id: None,
+            title: "FROM".into(),
+            original_name: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            first_air_date: Some("2022-02-20".into()),
+            year: Some(2022),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: Some("Returning Series".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let season1 = media::upsert_season(
+        &pool,
+        &media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 1,
+            name: "Season 1".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: None,
+            episode_count: 1,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    media::upsert_episode(
+        &pool,
+        &media::UpsertEpisode {
+            tv_show_id: show.id,
+            season_id: season1.id,
+            season_number: 1,
+            episode_number: 1,
+            title: "Long Day's Journey Into Night".into(),
+            overview: String::new(),
+            air_date: Some("2022-02-20".into()),
+            still_path: None,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let _pending_req = db_requests::create_request(
+        &pool,
+        regular_user.id,
+        "tv",
+        124364,
+        None,
+        Some(show.id),
+        Some(&[1]),
+        "pending",
+        None,
+    )
+    .await
+    .unwrap();
+
+    let today = chrono::NaiveDate::from_ymd_opt(2025, 1, 24).unwrap();
+    let summary = monitor::search_wanted_episodes_at(&state, today)
+        .await
+        .unwrap();
+    assert_eq!(summary.shows_checked, 0);
+    assert_eq!(summary.torrents_grabbed, 0);
+}
+
+#[tokio::test]
+async fn library_removal_supports_db_only_local_file_cleanup_and_path_confinement() {
+    let tmp = TempDir::new().unwrap();
+    let movies_dir = tmp.path().join("movies");
+    let tv_dir = tmp.path().join("tv");
+    let outside_dir = tmp.path().join("outside");
+    fs::create_dir_all(&movies_dir).unwrap();
+    fs::create_dir_all(&tv_dir).unwrap();
+    fs::create_dir_all(&outside_dir).unwrap();
+
+    let media_cfg = MediaConfig {
+        movie_directory: movies_dir.clone(),
+        tv_directory: tv_dir.clone(),
+        download_directory: tmp.path().join("downloads"),
+        import_mode: ImportMode::Hardlink,
+        remote_download_prefix: None,
+        local_download_prefix: None,
+        languages: LanguageConfig::default(),
+    };
+
+    let pool = db::connect_in_memory().await.unwrap();
+
+    // 1. DB-only movie removal keeps local file on disk
+    let keep_dir = movies_dir.join("Keep Me (2020)");
+    fs::create_dir_all(&keep_dir).unwrap();
+    let keep_file = keep_dir.join("Keep Me (2020).mkv");
+    fs::write(&keep_file, vec![0u8; 64]).unwrap();
+
+    let m_keep = media::upsert_movie(
+        &pool,
+        &media::UpsertMovie {
+            tmdb_id: 1001,
+            imdb_id: None,
+            title: "Keep Me".into(),
+            original_title: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            release_date: Some("2020-01-01".into()),
+            year: Some(2020),
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: None,
+        },
+    )
+    .await
+    .unwrap();
+    media::update_movie_status(&pool, m_keep.id, "available", keep_file.to_str())
+        .await
+        .unwrap();
+
+    let res_keep = remove_movie_from_library(&pool, &media_cfg, 1001, false)
+        .await
+        .unwrap();
+    assert_eq!(res_keep.files_deleted, 0);
+    assert!(keep_file.exists());
+    assert!(
+        media::find_movie_by_tmdb(&pool, 1001)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // 2. Movie removal with delete_files = true deletes video + companion subtitle & empty dir
+    let del_dir = movies_dir.join("Delete Me (2021)");
+    fs::create_dir_all(&del_dir).unwrap();
+    let del_video = del_dir.join("Delete Me (2021).mkv");
+    let del_sub = del_dir.join("Delete Me (2021).en.srt");
+    fs::write(&del_video, vec![0u8; 64]).unwrap();
+    fs::write(&del_sub, b"1\n00:00:01,000 --> 00:00:02,000\nHi").unwrap();
+
+    let m_del = media::upsert_movie(
+        &pool,
+        &media::UpsertMovie {
+            tmdb_id: 1002,
+            imdb_id: None,
+            title: "Delete Me".into(),
+            original_title: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            release_date: Some("2021-01-01".into()),
+            year: Some(2021),
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: None,
+        },
+    )
+    .await
+    .unwrap();
+    media::update_movie_status(&pool, m_del.id, "available", del_video.to_str())
+        .await
+        .unwrap();
+
+    let res_del = remove_movie_from_library(&pool, &media_cfg, 1002, true)
+        .await
+        .unwrap();
+    assert_eq!(res_del.files_deleted, 2);
+    assert!(!del_video.exists());
+    assert!(!del_sub.exists());
+    assert!(!del_dir.exists());
+    assert!(movies_dir.exists());
+
+    // 3. Path confinement: file outside movie_directory is NEVER deleted
+    let outside_file = outside_dir.join("important.mkv");
+    fs::write(&outside_file, vec![0u8; 64]).unwrap();
+
+    let m_out = media::upsert_movie(
+        &pool,
+        &media::UpsertMovie {
+            tmdb_id: 1003,
+            imdb_id: None,
+            title: "Outside".into(),
+            original_title: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            release_date: None,
+            year: None,
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: None,
+        },
+    )
+    .await
+    .unwrap();
+    media::update_movie_status(&pool, m_out.id, "available", outside_file.to_str())
+        .await
+        .unwrap();
+
+    let res_out = remove_movie_from_library(&pool, &media_cfg, 1003, true)
+        .await
+        .unwrap();
+    assert_eq!(res_out.files_deleted, 0);
+    assert!(outside_file.exists());
+    assert!(
+        media::find_movie_by_tmdb(&pool, 1003)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // 4. TV show removal with delete_files = true deletes episode files, subtitles & empty folders
+    let show_dir = tv_dir.join("Severance (2022)");
+    let season_dir = show_dir.join("Season 01");
+    fs::create_dir_all(&season_dir).unwrap();
+    let ep1 = season_dir.join("Severance - S01E01 - Pilot.mkv");
+    let ep1_sub = season_dir.join("Severance - S01E01 - Pilot.es.srt");
+    fs::write(&ep1, vec![0u8; 64]).unwrap();
+    fs::write(&ep1_sub, b"1\n00:00:01,000 --> 00:00:02,000\nHola").unwrap();
+
+    let show = media::upsert_tv_show(
+        &pool,
+        &media::UpsertTvShow {
+            tmdb_id: 95396,
+            imdb_id: None,
+            title: "Severance".into(),
+            original_name: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            first_air_date: Some("2022-02-18".into()),
+            year: Some(2022),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: Some("Returning Series".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let season = media::upsert_season(
+        &pool,
+        &media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 1,
+            name: "Season 1".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: None,
+            episode_count: 1,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    media::upsert_episode(
+        &pool,
+        &media::UpsertEpisode {
+            tv_show_id: show.id,
+            season_id: season.id,
+            season_number: 1,
+            episode_number: 1,
+            title: "Pilot".into(),
+            overview: String::new(),
+            air_date: Some("2022-02-18".into()),
+            still_path: None,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    media::mark_episode_available(&pool, show.id, 1, 1, ep1.to_str().unwrap())
+        .await
+        .unwrap();
+
+    let res_tv = remove_tv_show_from_library(&pool, &media_cfg, 95396, true)
+        .await
+        .unwrap();
+    assert_eq!(res_tv.files_deleted, 2);
+    assert_eq!(res_tv.dirs_removed, 2);
+    assert!(!ep1.exists());
+    assert!(!ep1_sub.exists());
+    assert!(!season_dir.exists());
+    assert!(!show_dir.exists());
+    assert!(tv_dir.exists());
+    assert!(
+        media::find_tv_show_by_tmdb(&pool, 95396)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

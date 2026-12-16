@@ -53,6 +53,13 @@ pub struct LibraryScanSummary {
     pub episodes_matched: usize,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct RemoveMediaSummary {
+    pub title: String,
+    pub files_deleted: usize,
+    pub dirs_removed: usize,
+}
+
 /// Maps a remote qBittorrent path into a local filesystem path if path mapping is configured.
 pub fn map_download_path(config: &MediaConfig, raw_path: &str) -> PathBuf {
     let path = PathBuf::from(raw_path);
@@ -1040,4 +1047,205 @@ fn import_companion_subtitles(video: &Path, dest_dir: &Path, dest_stem: &str, mo
             warn!(src = %p.display(), error = %err, "failed to import companion subtitle");
         }
     }
+}
+
+/// Removes a movie from Mediarr's database (and its associated requests via cascade).
+/// When `delete_files` is true, also deletes the tracked movie file, companion subtitles,
+/// and any now-empty parent directories strictly inside `config.movie_directory`.
+pub async fn remove_movie_from_library(
+    pool: &SqlitePool,
+    config: &MediaConfig,
+    tmdb_id: i64,
+    delete_files: bool,
+) -> anyhow::Result<RemoveMediaSummary> {
+    let Some(movie) = media::find_movie_by_tmdb(pool, tmdb_id).await? else {
+        bail!("Movie not found in library");
+    };
+
+    let mut summary = RemoveMediaSummary {
+        title: movie.title.clone(),
+        files_deleted: 0,
+        dirs_removed: 0,
+    };
+
+    if delete_files && let Some(ref raw_path) = movie.file_path {
+        let (deleted, parent_dir) = delete_library_media_file(&config.movie_directory, raw_path)?;
+        summary.files_deleted += deleted;
+        if let Some(dir) = parent_dir
+            && let Ok(canon_root) = fs::canonicalize(&config.movie_directory)
+        {
+            summary.dirs_removed += prune_empty_dirs_within(&dir, &canon_root);
+        }
+    }
+
+    media::delete_movie(pool, movie.id).await?;
+    info!(
+        movie_id = movie.id,
+        tmdb_id,
+        title = %movie.title,
+        delete_files,
+        files_deleted = summary.files_deleted,
+        dirs_removed = summary.dirs_removed,
+        "Removed movie from library"
+    );
+    Ok(summary)
+}
+
+/// Removes a TV show (plus its seasons, episodes, and requests) from Mediarr's database.
+/// When `delete_files` is true, also deletes all tracked episode files, companion subtitles,
+/// and any now-empty season/show directories strictly inside `config.tv_directory`.
+pub async fn remove_tv_show_from_library(
+    pool: &SqlitePool,
+    config: &MediaConfig,
+    tmdb_id: i64,
+    delete_files: bool,
+) -> anyhow::Result<RemoveMediaSummary> {
+    let Some(show) = media::find_tv_show_by_tmdb(pool, tmdb_id).await? else {
+        bail!("Series not found in library");
+    };
+
+    let mut summary = RemoveMediaSummary {
+        title: show.title.clone(),
+        files_deleted: 0,
+        dirs_removed: 0,
+    };
+
+    if delete_files {
+        let episodes = media::list_episodes(pool, show.id).await?;
+        let mut candidate_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+
+        for ep in &episodes {
+            if let Some(ref raw_path) = ep.file_path {
+                let (deleted, parent_dir) =
+                    delete_library_media_file(&config.tv_directory, raw_path)?;
+                summary.files_deleted += deleted;
+                if let Some(dir) = parent_dir {
+                    candidate_dirs.insert(dir);
+                }
+            }
+        }
+
+        if let Ok(canon_root) = fs::canonicalize(&config.tv_directory) {
+            // Sort deepest paths first so season directories are removed before show directories.
+            let mut dirs: Vec<PathBuf> = candidate_dirs.into_iter().collect();
+            dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+            for dir in dirs {
+                summary.dirs_removed += prune_empty_dirs_within(&dir, &canon_root);
+            }
+        }
+    }
+
+    media::delete_tv_show(pool, show.id).await?;
+    info!(
+        tv_show_id = show.id,
+        tmdb_id,
+        title = %show.title,
+        delete_files,
+        files_deleted = summary.files_deleted,
+        dirs_removed = summary.dirs_removed,
+        "Removed TV show from library"
+    );
+    Ok(summary)
+}
+
+fn delete_library_media_file(
+    library_root: &Path,
+    raw_file_path: &str,
+) -> anyhow::Result<(usize, Option<PathBuf>)> {
+    let trimmed = raw_file_path.trim();
+    if trimmed.is_empty() {
+        return Ok((0, None));
+    }
+
+    let Ok(canon_root) = fs::canonicalize(library_root) else {
+        return Ok((0, None));
+    };
+    let target = PathBuf::from(trimmed);
+    if !target.exists() {
+        return Ok((0, None));
+    }
+    let Ok(canon_target) = fs::canonicalize(&target) else {
+        return Ok((0, None));
+    };
+
+    if !canon_target.starts_with(&canon_root) || canon_target == canon_root {
+        warn!(
+            path = %canon_target.display(),
+            root = %canon_root.display(),
+            "Refusing to delete local file outside configured library directory"
+        );
+        return Ok((0, None));
+    }
+
+    let parent_dir = canon_target.parent().map(Path::to_path_buf);
+    let video_stem = canon_target
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(ToOwned::to_owned);
+
+    let mut deleted = 0usize;
+    if canon_target.is_file() {
+        fs::remove_file(&canon_target)
+            .with_context(|| format!("failed to delete {}", canon_target.display()))?;
+        deleted += 1;
+    }
+
+    if let (Some(parent), Some(stem)) = (parent_dir.as_deref(), video_stem.as_deref())
+        && let Ok(entries) = fs::read_dir(parent)
+    {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let Some(ext) = p.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            if !SUBTITLE_EXTENSIONS
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(ext))
+            {
+                continue;
+            }
+            let Some(sub_stem) = p.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let matches_stem = sub_stem == stem
+                || sub_stem.strip_prefix(stem).is_some_and(|rest| {
+                    rest.starts_with('.')
+                        || rest.starts_with('-')
+                        || rest.starts_with('_')
+                        || rest.starts_with(' ')
+                });
+            if matches_stem {
+                if let Err(err) = fs::remove_file(&p) {
+                    warn!(path = %p.display(), error = %err, "Failed to delete companion subtitle");
+                } else {
+                    deleted += 1;
+                }
+            }
+        }
+    }
+
+    Ok((deleted, parent_dir))
+}
+
+fn prune_empty_dirs_within(start_dir: &Path, canon_root: &Path) -> usize {
+    let mut removed = 0usize;
+    let mut current = start_dir.to_path_buf();
+
+    while current.starts_with(canon_root) && current != canon_root {
+        match fs::remove_dir(&current) {
+            Ok(()) => {
+                removed += 1;
+                match current.parent() {
+                    Some(parent) => current = parent.to_path_buf(),
+                    None => break,
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    removed
 }

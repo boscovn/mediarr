@@ -50,6 +50,7 @@ pub enum FlashText {
     OidcLoginError { detail: String },
     OidcFailed { detail: String },
     LibraryScanDone { movies: usize, episodes: usize },
+    LibraryItemRemoved { title: String, files_deleted: usize },
     LangOverrideSaved,
     LangOverrideReset,
     MovieReqDownloading,
@@ -74,6 +75,7 @@ pub enum FlashText {
     AdminUserDeleted,
     AdminNtfyTestSent,
     AdminJellyfinRefreshed,
+    AdminTvMonitorDone { discovered: usize, grabbed: usize },
     Raw { message: String },
 }
 
@@ -128,6 +130,24 @@ impl FlashText {
                     .resolve(cx)
                     .into_owned()
             }
+            Self::LibraryItemRemoved {
+                title,
+                files_deleted,
+            } => {
+                if *files_deleted > 0 {
+                    t!(
+                        library_removed_with_files,
+                        title: title.as_str(),
+                        files: *files_deleted,
+                    )
+                    .resolve(cx)
+                    .into_owned()
+                } else {
+                    t!(library_removed_db_only, title: title.as_str())
+                        .resolve(cx)
+                        .into_owned()
+                }
+            }
             Self::LangOverrideSaved => t!(lang_override_saved).resolve(cx).into_owned(),
             Self::LangOverrideReset => t!(lang_override_reset).resolve(cx).into_owned(),
             Self::MovieReqDownloading => t!(movie_req_downloading).resolve(cx).into_owned(),
@@ -164,6 +184,16 @@ impl FlashText {
             Self::AdminJellyfinRefreshed => {
                 t!(admin_status_jellyfin_refreshed).resolve(cx).into_owned()
             }
+            Self::AdminTvMonitorDone {
+                discovered,
+                grabbed,
+            } => t!(
+                admin_status_tv_monitor_done,
+                discovered: *discovered,
+                grabbed: *grabbed,
+            )
+            .resolve(cx)
+            .into_owned(),
             Self::Raw { message } => message.clone(),
         }
     }

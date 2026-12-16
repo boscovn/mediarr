@@ -1458,3 +1458,223 @@ async fn healthz_security_headers_and_styled_403_page_work() {
 
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn admin_can_remove_library_items_with_or_without_local_files_and_non_admin_is_forbidden() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let movies_dir = tmp.path().join("movies");
+    let tv_dir = tmp.path().join("tv");
+    std::fs::create_dir_all(&movies_dir).unwrap();
+    std::fs::create_dir_all(&tv_dir).unwrap();
+
+    let movie_folder = movies_dir.join("The Matrix (1999)");
+    std::fs::create_dir_all(&movie_folder).unwrap();
+    let movie_file = movie_folder.join("The Matrix (1999).mkv");
+    std::fs::write(&movie_file, vec![0u8; 64]).unwrap();
+
+    let tv_season_dir = tv_dir.join("Severance (2022)/Season 01");
+    std::fs::create_dir_all(&tv_season_dir).unwrap();
+    let ep_file = tv_season_dir.join("Severance - S01E01 - Pilot.mkv");
+    std::fs::write(&ep_file, vec![0u8; 64]).unwrap();
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.auth.secure_cookies = false;
+    cfg.metadata.tmdb.api_key = String::new();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.downloads.qbittorrent.url = String::new();
+    cfg.media.movie_directory = movies_dir.clone();
+    cfg.media.tv_directory = tv_dir.clone();
+
+    let pool = db::connect_in_memory().await.unwrap();
+
+    let movie = mediarr::db::media::upsert_movie(
+        &pool,
+        &mediarr::db::media::UpsertMovie {
+            tmdb_id: 603,
+            imdb_id: None,
+            title: "The Matrix".into(),
+            original_title: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            release_date: Some("1999-03-31".into()),
+            year: Some(1999),
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: None,
+        },
+    )
+    .await
+    .unwrap();
+    mediarr::db::media::update_movie_status(&pool, movie.id, "available", movie_file.to_str())
+        .await
+        .unwrap();
+
+    let show = mediarr::db::media::upsert_tv_show(
+        &pool,
+        &mediarr::db::media::UpsertTvShow {
+            tmdb_id: 95396,
+            imdb_id: None,
+            title: "Severance".into(),
+            original_name: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            first_air_date: Some("2022-02-18".into()),
+            year: Some(2022),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: Some("Returning Series".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let season = mediarr::db::media::upsert_season(
+        &pool,
+        &mediarr::db::media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 1,
+            name: "Season 1".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: None,
+            episode_count: 1,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    mediarr::db::media::upsert_episode(
+        &pool,
+        &mediarr::db::media::UpsertEpisode {
+            tv_show_id: show.id,
+            season_id: season.id,
+            season_number: 1,
+            episode_number: 1,
+            title: "Pilot".into(),
+            overview: String::new(),
+            air_date: Some("2022-02-18".into()),
+            still_path: None,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    mediarr::db::media::mark_episode_available(&pool, show.id, 1, 1, ep_file.to_str().unwrap())
+        .await
+        .unwrap();
+
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+    let router = app::build_router(state, None);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let server_handle = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    let admin_client = reqwest::Client::builder()
+        .cookie_provider(Arc::new(Jar::default()))
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+    let user_client = reqwest::Client::builder()
+        .cookie_provider(Arc::new(Jar::default()))
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    // First user is admin, second is regular user
+    let reg_admin = admin_client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "admin@librm.test"),
+            ("username", "libadmin"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_admin.status(), StatusCode::SEE_OTHER);
+
+    let reg_user = user_client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "member@librm.test"),
+            ("username", "libmember"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_user.status(), StatusCode::SEE_OTHER);
+
+    // Non-admin is forbidden from removing library items
+    let forbidden_lib = user_client
+        .post(format!("{base}/library/remove"))
+        .header("Origin", &base)
+        .form(&[("media_type", "movie"), ("tmdb_id", "603")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden_lib.status(), StatusCode::FORBIDDEN);
+
+    let forbidden_movie = user_client
+        .post(format!("{base}/movie/603/remove"))
+        .header("Origin", &base)
+        .form(&[("delete_files", "true")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden_movie.status(), StatusCode::FORBIDDEN);
+    assert!(movie_file.exists());
+
+    // Admin removes movie via /movie/603/remove WITHOUT deleting local files
+    let rm_movie = admin_client
+        .post(format!("{base}/movie/603/remove"))
+        .header("Origin", &base)
+        .form(&[("delete_files", "")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rm_movie.status(), StatusCode::SEE_OTHER);
+    assert!(movie_file.exists(), "local movie file should be kept");
+
+    let lib_html = admin_client
+        .get(format!("{base}/library"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(lib_html.contains("local files kept"));
+
+    // Admin removes TV show via /library/remove WITH delete_files=true
+    let rm_tv = admin_client
+        .post(format!("{base}/library/remove"))
+        .header("Origin", &base)
+        .form(&[
+            ("media_type", "tv"),
+            ("tmdb_id", "95396"),
+            ("delete_files", "true"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rm_tv.status(), StatusCode::SEE_OTHER);
+    assert!(!ep_file.exists(), "local episode file should be deleted");
+
+    let lib_html_after = admin_client
+        .get(format!("{base}/library"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(lib_html_after.contains("deleted 1 local file(s)"));
+
+    server_handle.abort();
+}

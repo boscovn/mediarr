@@ -2,6 +2,7 @@ pub mod auth;
 pub mod flash;
 pub mod importer;
 pub mod languages;
+pub mod monitor;
 pub mod notifications;
 pub mod oidc;
 pub mod requests;

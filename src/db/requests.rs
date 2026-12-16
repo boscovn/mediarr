@@ -355,6 +355,22 @@ pub async fn list_active_for_tv_show(
     Ok(rows)
 }
 
+pub async fn list_approved_for_tv_show(
+    pool: &SqlitePool,
+    tv_show_id: i64,
+) -> anyhow::Result<Vec<MediaRequest>> {
+    let rows = sqlx::query_as::<_, MediaRequest>(
+        "SELECT id, user_id, media_type, tmdb_id, movie_id, tv_show_id, requested_seasons, requested_episodes, status, note, reviewed_by, reviewed_at, created_at, updated_at
+         FROM media_requests
+         WHERE tv_show_id = ? AND status NOT IN ('pending', 'declined')
+         ORDER BY created_at DESC, id DESC",
+    )
+    .bind(tv_show_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 pub async fn list_tv_show_ids_for_user(
     pool: &SqlitePool,
     user_id: i64,

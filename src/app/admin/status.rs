@@ -12,6 +12,7 @@ use crate::integrations::{HealthState, HealthStatus};
 use crate::services::auth::require_admin;
 use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
 use crate::services::languages::{LanguagePreference, format_preference_summary};
+use crate::services::monitor;
 use crate::services::notifications;
 use crate::services::oidc::OidcClient;
 use crate::state::AppState;
@@ -119,6 +120,21 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         t!(admin_status_jellyfin_disabled).resolve(cx).into_owned()
     };
     let server_listen = cfg.server.listen_display();
+    let tv_monitor_summary = if cfg.monitoring.enabled {
+        strip_isolates(
+            &t!(
+                admin_status_tv_monitor_enabled,
+                refresh: cfg.monitoring.metadata_refresh_interval_minutes,
+                search: cfg.monitoring.episode_search_interval_minutes,
+                delay: cfg.monitoring.air_date_delay_days,
+            )
+            .resolve(cx),
+        )
+    } else {
+        t!(admin_status_tv_monitor_disabled)
+            .resolve(cx)
+            .into_owned()
+    };
 
     let checks: [(String, HealthStatus); 6] = [
         (t!(admin_status_tmdb).resolve(cx).into_owned(), tmdb_health),
@@ -150,30 +166,36 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         </p>
                     </div>
 
-                    if state.ntfy.is_enabled() || state.jellyfin.is_enabled() {
-                        <div class="flex flex-wrap items-center gap-2">
-                            if state.jellyfin.is_enabled() {
-                                <form method="POST" action=(href!(refresh_jellyfin))>
-                                    <button
-                                        type="submit"
-                                        class="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
-                                    >
-                                        (t!(admin_status_jellyfin_refresh))
-                                    </button>
-                                </form>
-                            }
-                            if state.ntfy.is_enabled() {
-                                <form method="POST" action=(href!(test_ntfy))>
-                                    <button
-                                        type="submit"
-                                        class="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
-                                    >
-                                        (t!(admin_status_ntfy_test))
-                                    </button>
-                                </form>
-                            }
-                        </div>
-                    }
+                    <div class="flex flex-wrap items-center gap-2">
+                        <form method="POST" action=(href!(run_tv_monitor))>
+                            <button
+                                type="submit"
+                                class="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
+                            >
+                                (t!(admin_status_tv_monitor_run))
+                            </button>
+                        </form>
+                        if state.jellyfin.is_enabled() {
+                            <form method="POST" action=(href!(refresh_jellyfin))>
+                                <button
+                                    type="submit"
+                                    class="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
+                                >
+                                    (t!(admin_status_jellyfin_refresh))
+                                </button>
+                            </form>
+                        }
+                        if state.ntfy.is_enabled() {
+                            <form method="POST" action=(href!(test_ntfy))>
+                                <button
+                                    type="submit"
+                                    class="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
+                                >
+                                    (t!(admin_status_ntfy_test))
+                                </button>
+                            </form>
+                        }
+                    </div>
                 </div>
 
                 if let Some(ref fl) = flash {
@@ -394,6 +416,14 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 ))
                             </dd>
                         </div>
+                        <div>
+                            <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_tv_monitor_config))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">
+                                (&tv_monitor_summary)
+                            </dd>
+                        </div>
                     </dl>
                 </section>
             </div>
@@ -433,6 +463,35 @@ pub async fn refresh_jellyfin(cx: &Cx) -> Result<SeeOther> {
     match notifications::trigger_jellyfin_refresh(state).await {
         Ok(()) => {
             set_flash(cx, FlashMessage::success(FlashText::AdminJellyfinRefreshed));
+            Ok(see_other(base))
+        }
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+            Ok(see_other(base))
+        }
+    }
+}
+
+#[route(POST "./tv-monitor-run")]
+pub async fn run_tv_monitor(cx: &Cx) -> Result<SeeOther> {
+    let _admin = require_admin(cx).await?;
+    let state: &AppState = context(cx);
+    let base = href!(page).resolve(cx);
+
+    match monitor::run_tv_monitor_cycle(state).await {
+        Ok(summary) => {
+            set_flash(
+                cx,
+                FlashMessage::success(FlashText::AdminTvMonitorDone {
+                    discovered: summary.metadata.episodes_discovered,
+                    grabbed: summary.search.torrents_grabbed,
+                }),
+            );
             Ok(see_other(base))
         }
         Err(err) => {

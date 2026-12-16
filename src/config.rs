@@ -48,6 +48,8 @@ pub struct Config {
     #[serde(default)]
     pub downloads: DownloadsConfig,
     #[serde(default)]
+    pub monitoring: MonitoringConfig,
+    #[serde(default)]
     pub notifications: NotificationsConfig,
 }
 
@@ -378,6 +380,29 @@ impl Default for QbittorrentConfig {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MonitoringConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_metadata_refresh_interval_minutes")]
+    pub metadata_refresh_interval_minutes: u64,
+    #[serde(default = "default_episode_search_interval_minutes")]
+    pub episode_search_interval_minutes: u64,
+    #[serde(default)]
+    pub air_date_delay_days: u32,
+}
+
+impl Default for MonitoringConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            metadata_refresh_interval_minutes: default_metadata_refresh_interval_minutes(),
+            episode_search_interval_minutes: default_episode_search_interval_minutes(),
+            air_date_delay_days: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct NotificationsConfig {
     #[serde(default)]
@@ -589,6 +614,16 @@ impl Config {
         if self.downloads.qbittorrent.poll_interval_seconds == 0 {
             return Err(ConfigError::Validation(
                 "downloads.qbittorrent.poll_interval_seconds must be > 0".into(),
+            ));
+        }
+        if self.monitoring.metadata_refresh_interval_minutes == 0 {
+            return Err(ConfigError::Validation(
+                "monitoring.metadata_refresh_interval_minutes must be > 0".into(),
+            ));
+        }
+        if self.monitoring.episode_search_interval_minutes == 0 {
+            return Err(ConfigError::Validation(
+                "monitoring.episode_search_interval_minutes must be > 0".into(),
             ));
         }
         validate_integration_endpoint(
@@ -1147,6 +1182,12 @@ fn default_category_tv() -> String {
 }
 fn default_poll_interval_seconds() -> u64 {
     15
+}
+fn default_metadata_refresh_interval_minutes() -> u64 {
+    360
+}
+fn default_episode_search_interval_minutes() -> u64 {
+    60
 }
 fn default_ntfy_url() -> String {
     DEFAULT_NTFY_URL.to_string()

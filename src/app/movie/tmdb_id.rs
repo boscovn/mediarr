@@ -17,6 +17,7 @@ use crate::i18n::{active_locale_code, strip_isolates, t};
 use crate::integrations::tmdb::{MovieDetails, is_not_found_error};
 use crate::services::auth::{current_user, require_admin, require_user};
 use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
+use crate::services::importer;
 use crate::services::languages::{
     MediaLanguageOverride, format_preference_summary, language_display_name,
     normalize_language_code, normalize_language_list,
@@ -58,6 +59,12 @@ pub struct LanguageOverrideForm {
     pub prefer_dual_audio: String,
     #[serde(default)]
     pub strict_languages: String,
+}
+
+#[derive(Deserialize)]
+pub struct RemoveLibraryForm {
+    #[serde(default)]
+    pub delete_files: String,
 }
 
 fn parse_tri_bool(val: &str) -> Option<bool> {
@@ -113,6 +120,12 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     }
 
     let search_open = signal(cx, || false);
+    let remove_open = signal(cx, || false);
+    let local_files_count: usize = local_movie
+        .as_ref()
+        .and_then(|m| m.file_path.as_deref())
+        .filter(|p| !p.trim().is_empty())
+        .map_or(0, |_| 1);
 
     let current_status = local_movie
         .as_ref()
@@ -374,6 +387,15 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                     search_prowlarr_label
                                                 })
                                             </button>
+                                            if local_movie.is_some() {
+                                                <button
+                                                    type="button"
+                                                    @click=$(|_e| remove_open.set(true))
+                                                    class="h-9 rounded-lg border border-rose-500/35 bg-rose-950/30 px-3.5 text-sm font-medium text-rose-300 transition hover:border-rose-500/50 hover:bg-rose-950/60 hover:text-rose-200"
+                                                >
+                                                    (t!(library_remove_button))
+                                                </button>
+                                            }
                                         }
 
                                         if let Some(ref imdb) = imdb_id {
@@ -392,6 +414,85 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         </section>
 
                         if user.is_admin() {
+                            if local_movie.is_some() {
+                                let remove_modal_title = strip_isolates(
+                                    &t!(library_remove_modal_title, title: movie.title.as_str()).resolve(
+                                        cx,
+                                    ),
+                                );
+                                <div
+                                    :class=$(if remove_open.get() {
+                                        "fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+                                    } else {
+                                        "hidden"
+                                    })
+                                    role="dialog"
+                                    aria-modal="true"
+                                >
+                                    <div
+                                        class="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-zinc-950 p-6 shadow-2xl shadow-black/80"
+                                    >
+                                        <div class="space-y-1.5">
+                                            <h2
+                                                class="text-lg font-semibold tracking-tight text-white"
+                                            >
+                                                (remove_modal_title)
+                                            </h2>
+                                            <p class="text-sm leading-relaxed text-zinc-400">
+                                                (t!(library_remove_modal_desc))
+                                            </p>
+                                        </div>
+
+                                        <form
+                                            method="POST"
+                                            action=(href!(remove_movie, tmdb_id: id))
+                                            class="space-y-4"
+                                        >
+                                            <label
+                                                class="flex cursor-pointer items-start gap-3 rounded-xl border border-rose-500/25 bg-rose-950/20 p-3.5 transition hover:border-rose-500/40"
+                                            >
+                                                <input
+                                                    type="checkbox"
+                                                    name="delete_files"
+                                                    value="true"
+                                                    class="mt-0.5 h-4 w-4 rounded border-zinc-700 bg-zinc-900 accent-rose-500"
+                                                >
+                                                <div class="space-y-1">
+                                                    <div class="text-sm font-medium text-rose-200">
+                                                        (t!(library_remove_local_files_label))
+                                                    </div>
+                                                    <p class="text-xs leading-relaxed text-zinc-400">
+                                                        (t!(library_remove_local_files_warning))
+                                                    </p>
+                                                    <p class="font-mono text-[11px] text-zinc-400">
+                                                        if local_files_count > 0 {
+                                                            (t!(library_remove_local_files_count, count: local_files_count))
+                                                        } else {
+                                                            (t!(library_remove_no_local_files))
+                                                        }
+                                                    </p>
+                                                </div>
+                                            </label>
+
+                                            <div class="flex items-center justify-end gap-2 pt-1">
+                                                <button
+                                                    type="button"
+                                                    @click=$(|_e| remove_open.set(false))
+                                                    class="h-9 rounded-lg border border-zinc-800 bg-zinc-900 px-4 text-sm font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white"
+                                                >
+                                                    (t!(library_remove_cancel))
+                                                </button>
+                                                <button
+                                                    type="submit"
+                                                    class="h-9 rounded-lg bg-rose-600 px-4 text-sm font-medium text-white transition hover:bg-rose-500"
+                                                >
+                                                    (t!(library_remove_confirm))
+                                                </button>
+                                            </div>
+                                        </form>
+                                    </div>
+                                </div>
+                            }
                             language_override_panel(
                                 action: &lang_action,
                                 original_language: orig_lang_code.as_deref(),
@@ -479,6 +580,38 @@ pub async fn update_language(cx: &Cx, Form(form): Form<LanguageOverrideForm>) ->
 
     set_flash(cx, FlashMessage::success(flash_text));
     Ok(see_other(base))
+}
+
+#[route(POST "./remove")]
+pub async fn remove_movie(cx: &Cx, Form(form): Form<RemoveLibraryForm>) -> Result<SeeOther> {
+    let _admin = require_admin(cx).await?;
+    let id = *tmdb_id(cx)?;
+    let state: &AppState = context(cx);
+    let delete_files = matches!(form.delete_files.trim(), "true" | "1" | "on");
+
+    match importer::remove_movie_from_library(&state.db, &state.config.media, id, delete_files)
+        .await
+    {
+        Ok(summary) => {
+            set_flash(
+                cx,
+                FlashMessage::success(FlashText::LibraryItemRemoved {
+                    title: summary.title,
+                    files_deleted: summary.files_deleted,
+                }),
+            );
+            Ok(see_other(href!(crate::app::library::page).resolve(cx)))
+        }
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+            Ok(see_other(href!(page, tmdb_id: id).resolve(cx)))
+        }
+    }
 }
 
 #[route(POST "./request")]

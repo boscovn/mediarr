@@ -9,6 +9,7 @@ use crate::db::requests::{self, EpisodeRef, MediaRequest};
 use crate::db::users::User;
 use crate::integrations::prowlarr::TorrentPayload;
 use crate::services::languages::LanguagePreference;
+use crate::services::monitor;
 use crate::services::notifications;
 use crate::services::scorer::{
     ReleaseScoringContext, ReleaseTarget, ScoredRelease, pick_best_release,
@@ -619,6 +620,11 @@ pub async fn auto_grab_tv_selection(
             grabbed += 1;
         } else {
             // No season pack found (e.g. currently airing season): grab individual missing episodes
+            // that are not scheduled strictly in the future.
+            let cutoff = monitor::air_date_cutoff(
+                chrono::Utc::now().date_naive(),
+                state.config.monitoring.air_date_delay_days,
+            );
             let wanted_eps: Vec<EpisodeRef> = media::list_episodes(&state.db, show.id)
                 .await?
                 .into_iter()
@@ -627,6 +633,7 @@ pub async fn auto_grab_tv_selection(
                         && e.monitored
                         && e.status != "available"
                         && e.status != "downloading"
+                        && !monitor::is_episode_future(e.air_date.as_deref(), cutoff)
                 })
                 .map(|e| EpisodeRef {
                     season: e.season_number,
