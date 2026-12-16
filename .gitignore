@@ -43,3 +43,4 @@ Thumbs.db
 *~
 .vscode/
 .idea/
+.pre-commit-config.yaml
