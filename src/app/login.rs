@@ -4,20 +4,15 @@ use topcoat::context::{Cx, context};
 use topcoat::metadata::Metadata;
 use topcoat::router::content::Form;
 use topcoat::router::error::{SeeOther, see_other};
-use topcoat::router::{href, page, query_params, route};
+use topcoat::router::{href, page, route};
 use topcoat::view::{View, view};
 
 use crate::components::{alert_box, locale_switcher};
 use crate::db::users;
 use crate::i18n::t;
 use crate::services::auth::{authenticate, current_user, start_user_session};
+use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
 use crate::state::AppState;
-
-#[query_params]
-struct LoginQuery {
-    error: Option<String>,
-    logged_out: Option<String>,
-}
 
 #[derive(Deserialize)]
 pub struct LoginForm {
@@ -32,21 +27,18 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     }
 
     let state: &AppState = context(cx);
-    let q = query_params::<LoginQuery>(cx).ok();
-    let error = q.and_then(|q| q.error.clone());
-    let logged_out = q.and_then(|q| q.logged_out.clone()).is_some();
+    let flash = take_flash(cx);
 
     let oidc_enabled = state.config.auth.oidc.enabled;
     let oidc_name = state.config.auth.oidc.display_name.clone();
     let local_enabled = state.config.auth.local_enabled;
 
-    if oidc_enabled && state.config.auth.oidc.auto_redirect && error.is_none() && !logged_out {
+    if oidc_enabled && state.config.auth.oidc.auto_redirect && flash.is_none() {
         return Err(see_other(href!(crate::app::auth::oidc::login).resolve(cx)).into());
     }
 
     let user_count = users::count_users(&state.db).await.unwrap_or(0);
     let show_register = local_enabled && (user_count == 0 || state.config.auth.registration_enabled);
-    let signed_out_msg = t!(login_signed_out).resolve(cx).into_owned();
     let first_time_msg = t!(login_first_time).resolve(cx).into_owned();
     let continue_oidc = t!(login_continue_with, provider: oidc_name.as_str()).resolve(cx).into_owned();
 
@@ -65,8 +57,8 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     <p class="text-sm text-zinc-400">(t!(login_subtitle))</p>
                 </div>
 
-                if logged_out {
-                    alert_box(kind: "info", message: &signed_out_msg)
+                if let Some(ref fl) = flash {
+                    alert_box(kind: fl.kind.as_str(), message: &fl.message)
                 }
 
                 if local_enabled && user_count == 0 && !oidc_enabled {
@@ -74,10 +66,6 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         kind: "info",
                         message: &first_time_msg,
                     )
-                }
-
-                if let Some(err) = error {
-                    alert_box(kind: "error", message: &err)
                 }
 
                 if oidc_enabled {
@@ -148,13 +136,8 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 pub async fn submit(cx: &Cx, Form(form): Form<LoginForm>) -> Result<SeeOther> {
     let state: &AppState = context(cx);
     if !state.config.auth.local_enabled {
-        let msg = t!(login_local_disabled).resolve(cx).into_owned();
-        let url = format!(
-            "{}?error={}",
-            href!(page).resolve(cx),
-            urlencoding::encode(&msg)
-        );
-        return Ok(see_other(url));
+        set_flash(cx, FlashMessage::error(FlashText::LoginLocalDisabled));
+        return Ok(see_other(href!(page).resolve(cx)));
     }
 
     match authenticate(state, &form.identifier, &form.password)
@@ -166,13 +149,8 @@ pub async fn submit(cx: &Cx, Form(form): Form<LoginForm>) -> Result<SeeOther> {
             Ok(see_other(href!(crate::app::discover).resolve(cx)))
         }
         None => {
-            let msg = t!(login_invalid_credentials).resolve(cx);
-            let url = format!(
-                "{}?error={}",
-                href!(page).resolve(cx),
-                urlencoding::encode(&msg)
-            );
-            Ok(see_other(url))
+            set_flash(cx, FlashMessage::error(FlashText::LoginInvalidCredentials));
+            Ok(see_other(href!(page).resolve(cx)))
         }
     }
 }

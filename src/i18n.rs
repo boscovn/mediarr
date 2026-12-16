@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use topcoat::context::Cx;
 use topcoat::cookie::{Cookie, Cookies, SameSite, cookies};
 use topcoat::l10n::{Locale, accept_language, locale, negotiate};
@@ -5,7 +7,79 @@ use topcoat::router::{Body, Layer, LayerFuture, Next, Path};
 
 use crate::services::auth::current_user;
 
-topcoat::l10n::fluent::messages!(pub(crate) "l10n/{locale}.ftl");
+mod raw {
+    topcoat::l10n::fluent::messages!(pub(crate) "l10n/{locale}.ftl");
+}
+
+#[doc(hidden)]
+pub(crate) use raw::t as raw_t;
+
+/// Wrapper around Topcoat's Fluent `Translation` that automatically strips
+/// Unicode BiDi isolation marks (`\u{2068}` / `\u{2069}`) across all `view!`
+/// interpolations, attributes, and `.resolve(cx)` calls.
+#[derive(Clone)]
+pub struct CleanTranslation<'a>(pub topcoat::l10n::Translation<'a>);
+
+impl<'a> CleanTranslation<'a> {
+    #[must_use]
+    pub fn resolve(&self, cx: &Cx) -> Cow<'static, str> {
+        strip_isolates_cow(self.0.resolve(cx))
+    }
+
+    #[must_use]
+    pub fn resolve_in(&self, locale: &Locale) -> Cow<'static, str> {
+        strip_isolates_cow(self.0.resolve_in(locale))
+    }
+}
+
+impl topcoat::view::NodeViewParts for CleanTranslation<'_> {
+    fn into_view_parts(self, cx: &Cx, parts: &mut topcoat::view::PartsWriter<'_>) {
+        match self.resolve(cx) {
+            Cow::Borrowed(text) => parts.push_static_str(text),
+            Cow::Owned(text) => parts.push_string(text),
+        };
+    }
+}
+
+impl topcoat::view::AttributeValueViewParts for CleanTranslation<'_> {
+    fn attribute_present(&self) -> bool {
+        true
+    }
+
+    fn into_view_parts(self, cx: &Cx, parts: &mut topcoat::view::PartsWriter<'_>) {
+        match self.resolve(cx) {
+            Cow::Borrowed(text) => parts.push_static_str(text),
+            Cow::Owned(text) => parts.push_string(text),
+        };
+    }
+}
+
+impl From<CleanTranslation<'static>> for topcoat::metadata::Text {
+    fn from(value: CleanTranslation<'static>) -> Self {
+        Self::from(value.0)
+    }
+}
+
+macro_rules! clean_t {
+    ($($tt:tt)*) => {
+        $crate::i18n::CleanTranslation($crate::i18n::raw_t!($($tt)*))
+    };
+}
+pub(crate) use clean_t as t;
+
+pub mod t {
+    pub fn locales() -> &'static [topcoat::l10n::Locale] {
+        super::raw::t::locales()
+    }
+}
+
+fn strip_isolates_cow(raw: Cow<'static, str>) -> Cow<'static, str> {
+    if raw.contains(['\u{2068}', '\u{2069}']) {
+        Cow::Owned(strip_isolates(&raw))
+    } else {
+        raw
+    }
+}
 
 pub const LOCALE_COOKIE_NAME: &str = "mediarr_lang";
 

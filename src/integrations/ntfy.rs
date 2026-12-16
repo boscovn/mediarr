@@ -182,7 +182,7 @@ impl NtfyClient {
 
     pub async fn health_check(&self) -> HealthStatus {
         if !self.config.enabled {
-            return HealthStatus::healthy("Disabled");
+            return HealthStatus::disabled("Disabled");
         }
         if !self.is_enabled() {
             return HealthStatus::unhealthy("URL or topic not configured in config.toml");

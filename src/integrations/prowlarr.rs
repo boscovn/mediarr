@@ -82,6 +82,16 @@ fn looks_like_html(content_type: Option<&str>, body: &[u8]) -> bool {
     lower.starts_with("<!doctype html") || lower.starts_with("<html") || lower.starts_with("<!--")
 }
 
+fn sanitize_reqwest_error(err: &reqwest::Error, timeout_seconds: u64) -> String {
+    if err.is_timeout() {
+        format!("request timed out after {timeout_seconds}s")
+    } else if err.is_connect() {
+        "could not connect to indexer service".to_string()
+    } else {
+        "upstream HTTP request failed".to_string()
+    }
+}
+
 fn format_http_error(
     status: StatusCode,
     location: Option<&str>,
@@ -289,8 +299,14 @@ impl ProwlarrClient {
                 req = req.header("X-Api-Key", self.config.api_key.trim());
             }
 
-            let resp = req.send().await.with_context(|| {
-                format!("failed to fetch torrent from {}", sanitize_url(&current))
+            let resp = req.send().await.map_err(|err| {
+                let msg = sanitize_reqwest_error(&err, self.config.timeout_seconds);
+                tracing::warn!(
+                    target = %sanitize_url(&current),
+                    error = %err.without_url(),
+                    "failed to fetch torrent from indexer"
+                );
+                anyhow::anyhow!("failed to fetch torrent: {msg}")
             })?;
 
             let status = resp.status();
@@ -470,11 +486,14 @@ impl ProwlarrClient {
             .apply_default_headers(req)
             .send()
             .await
-            .with_context(|| {
-                format!(
-                    "failed to query Prowlarr at {}",
-                    self.endpoint.display_target
-                )
+            .map_err(|err| {
+                let msg = sanitize_reqwest_error(&err, self.config.timeout_seconds);
+                tracing::warn!(
+                    target = %self.endpoint.display_target,
+                    error = %err.without_url(),
+                    "failed to query Prowlarr"
+                );
+                anyhow::anyhow!("Prowlarr {msg}")
             })?;
 
         let status = resp.status();
@@ -497,19 +516,30 @@ impl ProwlarrClient {
         }
 
         let final_url = sanitize_url(resp.url());
-        let body = resp
-            .bytes()
-            .await
-            .context("failed to read Prowlarr search response body")?;
+        let body = resp.bytes().await.map_err(|err| {
+            tracing::warn!(
+                target = %final_url,
+                error = %err.without_url(),
+                "failed to read Prowlarr search response body"
+            );
+            anyhow::anyhow!("failed to read Prowlarr search response body")
+        })?;
 
         if looks_like_html(content_type.as_deref(), &body) {
+            tracing::warn!(target = %final_url, "Prowlarr returned HTML instead of JSON");
             bail!(
-                "Prowlarr returned HTML instead of JSON from {final_url} (likely intercepted by an SSO/reverse-proxy login page; bypass SSO for /api/v1/* or use Prowlarr's direct internal URL)"
+                "Prowlarr returned HTML instead of JSON (likely intercepted by an SSO/reverse-proxy login page; bypass SSO for /api/v1/* or use Prowlarr's direct internal URL)"
             );
         }
 
-        let releases: Vec<ProwlarrRelease> = serde_json::from_slice(&body)
-            .with_context(|| format!("failed to parse Prowlarr search JSON from {final_url}"))?;
+        let releases: Vec<ProwlarrRelease> = serde_json::from_slice(&body).map_err(|err| {
+            tracing::warn!(
+                target = %final_url,
+                error = %err,
+                "failed to parse Prowlarr search JSON"
+            );
+            anyhow::anyhow!("failed to parse Prowlarr search JSON response")
+        })?;
 
         // Strictly torrent-only (no NZB / Usenet in Mediarr iteration 1)
         Ok(releases
@@ -553,13 +583,20 @@ impl ProwlarrClient {
                 let final_url = sanitize_url(resp.url());
                 let body = match resp.bytes().await {
                     Ok(b) => b,
-                    Err(err) => return HealthStatus::unhealthy(err.to_string()),
+                    Err(err) => {
+                        tracing::warn!(
+                            target = %final_url,
+                            error = %err.without_url(),
+                            "failed to read Prowlarr status body"
+                        );
+                        return HealthStatus::unhealthy("Failed to read Prowlarr response body");
+                    }
                 };
 
                 if looks_like_html(content_type.as_deref(), &body) {
-                    return HealthStatus::unhealthy(format!(
-                        "Received HTML instead of JSON from {final_url} (likely intercepted by SSO/proxy login page)"
-                    ));
+                    return HealthStatus::unhealthy(
+                        "Received HTML instead of JSON (likely intercepted by SSO/proxy login page)",
+                    );
                 }
 
                 match serde_json::from_slice::<ProwlarrStatus>(&body) {
@@ -567,12 +604,25 @@ impl ProwlarrClient {
                         "Connected (Prowlarr v{})",
                         s.version.unwrap_or_else(|| "unknown".into())
                     )),
-                    Err(err) => HealthStatus::unhealthy(format!(
-                        "Invalid JSON from Prowlarr status endpoint ({final_url}): {err}"
-                    )),
+                    Err(err) => {
+                        tracing::warn!(
+                            target = %final_url,
+                            error = %err,
+                            "invalid JSON from Prowlarr status endpoint"
+                        );
+                        HealthStatus::unhealthy("Invalid JSON from Prowlarr status endpoint")
+                    }
                 }
             }
-            Err(err) => HealthStatus::unhealthy(err.to_string()),
+            Err(err) => {
+                let msg = sanitize_reqwest_error(&err, self.config.timeout_seconds);
+                tracing::warn!(
+                    target = %self.endpoint.display_target,
+                    error = %err.without_url(),
+                    "Prowlarr health check failed"
+                );
+                HealthStatus::unhealthy(msg)
+            }
         }
     }
 }

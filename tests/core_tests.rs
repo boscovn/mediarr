@@ -3638,3 +3638,80 @@ async fn qbittorrent_client_communicates_over_unix_domain_socket() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn tmdb_errors_never_leak_api_key_and_detect_not_found() {
+    let tmdb_server = MockServer::start().await;
+    let secret_key = "super_secret_v3_tmdb_key_12345";
+
+    Mock::given(method("GET"))
+        .and(path("/movie/999999999"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&tmdb_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/tv/123"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&tmdb_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.metadata.tmdb.base_url = tmdb_server.uri();
+    cfg.metadata.tmdb.api_key = secret_key.into();
+
+    let client = TmdbClient::new(cfg.metadata.tmdb).unwrap();
+
+    let not_found_err = client.movie_details(999_999_999).await.unwrap_err();
+    assert!(mediarr::integrations::tmdb::is_not_found_error(
+        &not_found_err
+    ));
+    let nf_msg = format!("{not_found_err:#}");
+    assert!(
+        !nf_msg.contains(secret_key) && !nf_msg.contains("api_key"),
+        "TMDB 404 error must not leak API key: {nf_msg}"
+    );
+
+    let auth_err = client.tv_details(123).await.unwrap_err();
+    assert!(!mediarr::integrations::tmdb::is_not_found_error(&auth_err));
+    let auth_msg = format!("{auth_err:#}");
+    assert!(
+        !auth_msg.contains(secret_key) && !auth_msg.contains("api_key="),
+        "TMDB 401 error must not leak API key: {auth_msg}"
+    );
+}
+
+#[tokio::test]
+async fn prowlarr_timeout_errors_never_leak_internal_url() {
+    let prowlarr_server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_secs(2))
+                .set_body_json(serde_json::json!([])),
+        )
+        .mount(&prowlarr_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.indexers.prowlarr.url = prowlarr_server.uri();
+    cfg.indexers.prowlarr.api_key = "secret-prowlarr-key".into();
+    cfg.indexers.prowlarr.timeout_seconds = 1;
+
+    let client = ProwlarrClient::new(cfg.indexers.prowlarr).unwrap();
+    let err = client
+        .search_tv_episode("Smiling Friends", 2, 5, None)
+        .await
+        .unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("timed out"),
+        "expected timeout diagnostic, got: {msg}"
+    );
+    assert!(
+        !msg.contains(&prowlarr_server.uri()) && !msg.contains("/api/v1/search"),
+        "Prowlarr timeout error must not leak internal URL/query: {msg}"
+    );
+}

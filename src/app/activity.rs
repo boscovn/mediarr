@@ -4,23 +4,18 @@ use topcoat::context::{Cx, context};
 use topcoat::metadata::Metadata;
 use topcoat::router::content::Form;
 use topcoat::router::error::{SeeOther, see_other};
-use topcoat::router::{href, page, query_params, route};
+use topcoat::router::{href, page, route};
 use topcoat::view::{View, class, view};
 
 use crate::components::{alert_box, app_shell, status_badge};
 use crate::db::downloads;
 use crate::i18n::t;
 use crate::services::auth::{require_admin, require_user};
-use crate::services::{importer, notifications};
+use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
 use crate::services::scorer::format_bytes;
 use crate::services::worker;
+use crate::services::{importer, notifications};
 use crate::state::AppState;
-
-#[query_params]
-struct ActivityQuery {
-    msg: Option<String>,
-    err: Option<String>,
-}
 
 #[derive(Deserialize)]
 pub struct DownloadIdForm {
@@ -33,10 +28,7 @@ pub struct DownloadIdForm {
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let state: &AppState = context(cx);
-
-    let q = query_params::<ActivityQuery>(cx).ok();
-    let msg = q.and_then(|q| q.msg.clone());
-    let err_msg = q.and_then(|q| q.err.clone());
+    let flash = take_flash(cx);
 
     let list = downloads::list_all(&state.db, 100)
         .await
@@ -67,11 +59,8 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     }
                 </div>
 
-                if let Some(m) = msg {
-                    alert_box(kind: "success", message: &m)
-                }
-                if let Some(e) = err_msg {
-                    alert_box(kind: "error", message: &e)
+                if let Some(ref fl) = flash {
+                    alert_box(kind: fl.kind.as_str(), message: &fl.message)
                 }
 
                 if list.is_empty() {
@@ -192,13 +181,18 @@ pub async fn sync(cx: &Cx) -> Result<SeeOther> {
 
     match worker::sync_downloads_once(state).await {
         Ok(()) => {
-            let msg = t!(activity_msg_synced).resolve(cx).into_owned();
-            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+            set_flash(cx, FlashMessage::success(FlashText::ActivitySynced));
+            Ok(see_other(base))
         }
-        Err(err) => Ok(see_other(format!(
-            "{base}?err={}",
-            urlencoding::encode(&err.to_string())
-        ))),
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+            Ok(see_other(base))
+        }
     }
 }
 
@@ -212,23 +206,29 @@ pub async fn retry_import(cx: &Cx, Form(form): Form<DownloadIdForm>) -> Result<S
         .await
         .map_err(topcoat::Error::from_anyhow)?
     else {
-        let msg = t!(activity_msg_not_found).resolve(cx).into_owned();
-        return Ok(see_other(format!("{base}?err={}", urlencoding::encode(&msg))));
+        set_flash(cx, FlashMessage::error(FlashText::ActivityNotFound));
+        return Ok(see_other(base));
     };
 
     match importer::import_download(&state.db, &state.config.media, &dl).await {
         Ok(summary) => {
             notifications::notify_media_available(state, &dl, &summary).await;
-            let msg = t!(activity_msg_imported, count: summary.files_imported).resolve(cx).into_owned();
-            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+            set_flash(
+                cx,
+                FlashMessage::success(FlashText::ActivityImported {
+                    count: summary.files_imported,
+                }),
+            );
+            Ok(see_other(base))
         }
         Err(err) => {
             let reason = err.to_string();
             notifications::notify_download_failed(state, &dl, &reason).await;
-            Ok(see_other(format!(
-                "{base}?err={}",
-                urlencoding::encode(&reason)
-            )))
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw { message: reason }),
+            );
+            Ok(see_other(base))
         }
     }
 }
@@ -258,6 +258,6 @@ pub async fn remove(cx: &Cx, Form(form): Form<DownloadIdForm>) -> Result<SeeOthe
     downloads::delete_download(&state.db, form.download_id)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
-    let msg = t!(activity_msg_removed).resolve(cx).into_owned();
-    Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+    set_flash(cx, FlashMessage::success(FlashText::ActivityRemoved));
+    Ok(see_other(base))
 }

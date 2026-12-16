@@ -1,4 +1,10 @@
-{ pkgs, lib, config, inputs, ... }:
+{
+  pkgs,
+  lib,
+  config,
+  inputs,
+  ...
+}:
 
 {
   packages = with pkgs; [
@@ -8,6 +14,12 @@
     openssl
     git
   ];
+  treefmt = {
+    enable = true;
+    config.programs = {
+      nixfmt.enable = true;
+    };
+  };
 
   languages.rust = {
     enable = true;
@@ -28,28 +40,28 @@
 
   processes = {
     qbittorrent.exec = ''
-      mkdir -p "$DEVENV_STATE/qbittorrent/qBittorrent/config" "$DEVENV_ROOT/data/downloads"
-      CONF="$DEVENV_STATE/qbittorrent/qBittorrent/config/qBittorrent.conf"
-      if [ ! -f "$CONF" ]; then
-        cat > "$CONF" <<EOF
-[LegalNotice]
-Accepted=true
+            mkdir -p "$DEVENV_STATE/qbittorrent/qBittorrent/config" "$DEVENV_ROOT/data/downloads"
+            CONF="$DEVENV_STATE/qbittorrent/qBittorrent/config/qBittorrent.conf"
+            if [ ! -f "$CONF" ]; then
+              cat > "$CONF" <<EOF
+      [LegalNotice]
+      Accepted=true
 
-[BitTorrent]
-Session\DefaultSavePath=$DEVENV_ROOT/data/downloads
+      [BitTorrent]
+      Session\DefaultSavePath=$DEVENV_ROOT/data/downloads
 
-[Preferences]
-Downloads\SavePath=$DEVENV_ROOT/data/downloads
-WebUI\Address=127.0.0.1
-WebUI\Port=8080
-WebUI\Username=admin
-WebUI\Password_PBKDF2="@ByteArray(bWVkaWFycl9kZXZfc2FsdA==:ToC+uOejrOxHmDhObuhWusBX36YMSli5WxQIkDtdykrG1j5YIR8JAij0FqIh4aXaR7xRcEVddwyiVyI2D3PwaA==)"
-EOF
-      fi
-      exec ${pkgs.qbittorrent-nox}/bin/qbittorrent-nox \
-        --profile="$DEVENV_STATE/qbittorrent" \
-        --webui-port=8080 \
-        --confirm-legal-notice
+      [Preferences]
+      Downloads\SavePath=$DEVENV_ROOT/data/downloads
+      WebUI\Address=127.0.0.1
+      WebUI\Port=8080
+      WebUI\Username=admin
+      WebUI\Password_PBKDF2="@ByteArray(bWVkaWFycl9kZXZfc2FsdA==:ToC+uOejrOxHmDhObuhWusBX36YMSli5WxQIkDtdykrG1j5YIR8JAij0FqIh4aXaR7xRcEVddwyiVyI2D3PwaA==)"
+      EOF
+            fi
+            exec ${pkgs.qbittorrent-nox}/bin/qbittorrent-nox \
+              --profile="$DEVENV_STATE/qbittorrent" \
+              --webui-port=8080 \
+              --confirm-legal-notice
     '';
   };
 

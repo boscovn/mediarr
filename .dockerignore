@@ -1,0 +1,19 @@
+# Deny everything by default so the build context stays minimal and
+# local secrets/runtime data (config.toml, data/, target/, .devenv/) never leak.
+*
+
+# Allow only the files required to compile Mediarr and bundle Topcoat assets
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!styles.css
+!src
+!migrations
+!l10n
+
+# Exclude stray editor/OS junk inside allowed directories
+**/*.rs.bk
+**/*.swp
+**/*.swo
+**/*~
+**/.DS_Store

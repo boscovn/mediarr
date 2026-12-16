@@ -22,6 +22,7 @@ pub struct AppState {
     pub ntfy: NtfyClient,
     pub jellyfin: JellyfinClient,
     pub worker_notify: Arc<Notify>,
+    pub flash_key: [u8; 32],
 }
 
 impl AppState {
@@ -32,6 +33,9 @@ impl AppState {
         let oidc = OidcClient::new(config.auth.oidc.clone())?;
         let ntfy = NtfyClient::new(config.notifications.ntfy.clone())?;
         let jellyfin = JellyfinClient::new(config.notifications.jellyfin.clone())?;
+        let mut flash_key = [0u8; 32];
+        getrandom::fill(&mut flash_key)
+            .map_err(|e| anyhow::anyhow!("failed to generate flash signing key: {e}"))?;
 
         Ok(Self {
             config: Arc::new(config),
@@ -43,6 +47,7 @@ impl AppState {
             ntfy,
             jellyfin,
             worker_notify: Arc::new(Notify::new()),
+            flash_key,
         })
     }
 

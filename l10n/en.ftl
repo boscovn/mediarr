@@ -160,6 +160,8 @@ releases_episode_target = { $code } · Episode
 releases_season_target = Season { $season } · Full Season
 releases_prowlarr_error = Prowlarr search failed: { $error }
 releases_tmdb_error = TMDB lookup failed: { $error }
+releases_searching = Searching Prowlarr indexers...
+releases_close = Close
 
 # Media audio & dub languages
 lang_original_badge = Original: { $lang }
@@ -255,7 +257,35 @@ admin_status_jellyfin_disabled = Disabled
 admin_status_jellyfin_refresh = Refresh Jellyfin Library
 admin_status_jellyfin_refreshed = Jellyfin library refresh triggered
 admin_status_healthy = Healthy
+admin_status_disabled = Disabled
 admin_status_offline = Offline
+health_tmdb_connected = Connected to TMDB API
+health_disabled_local_auth = Disabled (local auth mode)
+health_connected_detail = Connected ({ $detail })
+health_api_key_missing = API key not configured in config.toml
+health_url_or_api_key_missing = URL or API key not configured in config.toml
+health_url_or_topic_missing = URL or topic not configured in config.toml
+health_url_missing = URL not configured in config.toml
+
+# Auth validation & OIDC errors
+auth_err_invalid_email = Please enter a valid email address
+auth_err_invalid_username = Username must be between 2 and 32 characters
+auth_err_password_too_short = Password must be at least 8 characters long
+auth_err_local_reg_disabled = Local registration is disabled in config.toml
+auth_err_public_reg_disabled = Public registration is disabled in config.toml
+auth_err_already_registered = Email or username is already registered
+oidc_err_disabled = OIDC authentication is not enabled in config.toml
+oidc_err_invalid_callback = Invalid OIDC callback parameters
+oidc_err_missing_code = Missing authorization code or state from OIDC provider
+oidc_err_denied = Sign-in cancelled or denied: { $detail }
+oidc_err_failed = OIDC sign-in failed: { $detail }
+oidc_err_login = OIDC login error: { $detail }
+
+# HTTP error pages
+error_404_title = Page Not Found
+error_404_body = The page you requested does not exist or may have been moved.
+error_400_title = Invalid Request
+error_400_body = The request URL or parameter is malformed.
 admin_status_movies_ratio = Movies (Avail / Total)
 admin_status_series_episodes = Series / Episodes
 admin_status_pending_active = Pending / Active DLs

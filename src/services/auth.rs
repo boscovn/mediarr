@@ -1,6 +1,5 @@
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, bail};
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
@@ -13,6 +12,22 @@ use topcoat::session::{self, Token, TokenHash, TokenStore, TokenStoreFuture};
 
 use crate::db::users::{self, User};
 use crate::state::AppState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AuthValidationError {
+    #[error("Please enter a valid email address")]
+    InvalidEmail,
+    #[error("Username must be between 2 and 32 characters")]
+    InvalidUsernameLength,
+    #[error("Password must be at least 8 characters long")]
+    PasswordTooShort,
+    #[error("Local registration is disabled in config.toml")]
+    LocalRegistrationDisabled,
+    #[error("Public registration is disabled in config.toml")]
+    PublicRegistrationDisabled,
+    #[error("Email or username is already registered")]
+    AlreadyRegistered,
+}
 
 /// Cookie-based session token store honoring `config.auth.secure_cookies`
 /// so local/LAN HTTP setups work without requiring HTTPS.
@@ -89,7 +104,7 @@ pub fn token_hash_hex(hash: &TokenHash) -> String {
 
 pub fn hash_password(password: &str) -> anyhow::Result<String> {
     if password.len() < 8 {
-        bail!("Password must be at least 8 characters long");
+        return Err(AuthValidationError::PasswordTooShort.into());
     }
     let hash = Argon2::default()
         .hash_password(password.as_bytes())
@@ -117,19 +132,19 @@ pub async fn register_user(
     let username = username.trim();
 
     if email.is_empty() || !email.contains('@') {
-        bail!("Please enter a valid email address");
+        return Err(AuthValidationError::InvalidEmail.into());
     }
     if username.len() < 2 || username.len() > 32 {
-        bail!("Username must be between 2 and 32 characters");
+        return Err(AuthValidationError::InvalidUsernameLength.into());
     }
 
     let existing_count = users::count_users(&state.db).await?;
     if !force_admin_create {
         if !state.config.auth.local_enabled {
-            bail!("Local registration is disabled in config.toml");
+            return Err(AuthValidationError::LocalRegistrationDisabled.into());
         }
         if existing_count > 0 && !state.config.auth.registration_enabled {
-            bail!("Public registration is disabled in config.toml");
+            return Err(AuthValidationError::PublicRegistrationDisabled.into());
         }
     }
 
@@ -147,7 +162,10 @@ pub async fn register_user(
         is_admin,
     )
     .await
-    .context("email or username is already registered")
+    .map_err(|err| {
+        tracing::warn!(error = %err, "user creation failed");
+        anyhow::Error::new(AuthValidationError::AlreadyRegistered)
+    })
 }
 
 pub async fn authenticate(

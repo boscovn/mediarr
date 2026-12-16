@@ -4,19 +4,15 @@ use topcoat::context::{Cx, context};
 use topcoat::metadata::Metadata;
 use topcoat::router::content::Form;
 use topcoat::router::error::{SeeOther, see_other};
-use topcoat::router::{href, page, query_params, route};
+use topcoat::router::{href, page, route};
 use topcoat::view::{View, view};
 
 use crate::components::{alert_box, locale_switcher};
 use crate::db::users;
 use crate::i18n::t;
 use crate::services::auth::{current_user, register_user, start_user_session};
+use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
 use crate::state::AppState;
-
-#[query_params]
-struct RegisterQuery {
-    error: Option<String>,
-}
 
 #[derive(Deserialize)]
 pub struct RegisterForm {
@@ -35,9 +31,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let user_count = users::count_users(&state.db).await.unwrap_or(0);
     let allowed = state.config.auth.local_enabled
         && (user_count == 0 || state.config.auth.registration_enabled);
-    let error = query_params::<RegisterQuery>(cx)
-        .ok()
-        .and_then(|q| q.error.clone());
+    let flash = take_flash(cx);
     let disabled_msg = t!(register_disabled).resolve(cx).into_owned();
 
     Ok(view! {
@@ -63,8 +57,8 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     </p>
                 </div>
 
-                if let Some(err) = error {
-                    alert_box(kind: "error", message: &err)
+                if let Some(ref fl) = flash {
+                    alert_box(kind: fl.kind.as_str(), message: &fl.message)
                 }
 
                 if !allowed {
@@ -136,12 +130,8 @@ pub async fn submit(cx: &Cx, Form(form): Form<RegisterForm>) -> Result<SeeOther>
             Ok(see_other(href!(crate::app::discover).resolve(cx)))
         }
         Err(err) => {
-            let url = format!(
-                "{}?error={}",
-                href!(page).resolve(cx),
-                urlencoding::encode(&err.to_string())
-            );
-            Ok(see_other(url))
+            set_flash(cx, FlashMessage::error(FlashText::from_auth_error(&err)));
+            Ok(see_other(href!(page).resolve(cx)))
         }
     }
 }

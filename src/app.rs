@@ -11,15 +11,20 @@ pub mod requests;
 pub mod tv;
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use topcoat::Result;
 use topcoat::asset::{AssetBundle, RouterBuilderAssetExt};
-use topcoat::context::{Cx, context};
+use topcoat::context::{Cx, context, try_context};
 use topcoat::cookie::CookieLayer;
-use topcoat::l10n::locale as request_locale;
+use topcoat::l10n::{accept_language, locale as request_locale, negotiate};
 use topcoat::metadata::Metadata;
+use topcoat::router::error::{BadRequestError, NotFoundError};
+use topcoat::router::request::try_headers;
+use topcoat::router::response::Response;
 use topcoat::router::{
-    Router, RouterBuilderDiscoverExt, Slot, TrustedProxies, href, layout, module_router, page,
+    Body, Layer, LayerFuture, Method, Next, Path, RouteFn, Router, RouterBuilderDiscoverExt, Slot,
+    StatusCode, TrustedProxies, header, href, layout, module_router, page,
 };
 use topcoat::runtime::{RuntimeLayer, Signal, shard};
 use topcoat::session::{SessionLifetime, SessionTokenStore};
@@ -28,13 +33,174 @@ use topcoat::view::{View, view};
 
 use crate::components::{alert_box, app_shell, media_card, status_badge};
 use crate::db::media;
-use crate::i18n::{LocaleLayer, t};
+use crate::i18n::{LOCALE_COOKIE_NAME, LocaleLayer, parse_supported_locale, t};
 use crate::integrations::tmdb::{MediaKind, MediaSummary};
 use crate::services::auth::{MediarrCookieTokenStore, require_user};
 use crate::state::AppState;
 
+const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#f4f4f5"/><text x="16" y="22" text-anchor="middle" font-family="system-ui,sans-serif" font-size="18" font-weight="700" fill="#09090b">M</text></svg>"##;
+
 #[derive(Clone, Copy)]
 struct AssetsEnabled(bool);
+
+#[derive(Default)]
+struct ResponseStatusSlot(Mutex<Option<StatusCode>>);
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ResponseStatusLayer;
+
+impl Layer for ResponseStatusLayer {
+    fn path(&self) -> Option<&Path> {
+        Some(Path::new("/"))
+    }
+
+    fn handle<'a>(&'a self, cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
+        Box::pin(async move {
+            let slot = Arc::new(ResponseStatusSlot::default());
+            let mut response = next.run(&cx.with(slot.clone()), body).await?;
+            if let Some(status) = *slot.0.lock().unwrap_or_else(|e| e.into_inner()) {
+                *response.status_mut() = status;
+            }
+            Ok(response)
+        })
+    }
+}
+
+pub fn set_response_status(cx: &Cx, status: StatusCode) {
+    if let Some(slot) = try_context::<Arc<ResponseStatusSlot>>(cx) {
+        *slot.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ErrorPageLayer;
+
+fn wants_runtime_frame(cx: &Cx) -> bool {
+    let Some(hdrs) = try_headers(cx) else {
+        return false;
+    };
+    if hdrs.contains_key("x-topcoat-runtime") {
+        return true;
+    }
+    hdrs.get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|a| a.contains("application/x-ndjson"))
+}
+
+fn error_page_locale(cx: &Cx) -> topcoat::l10n::Locale {
+    if let Some(hdrs) = try_headers(cx)
+        && let Some(cookie_hdr) = hdrs.get(header::COOKIE).and_then(|v| v.to_str().ok())
+    {
+        for part in cookie_hdr.split(';') {
+            if let Some((k, v)) = part.trim().split_once('=')
+                && k.trim() == LOCALE_COOKIE_NAME
+                && let Some(matched) = parse_supported_locale(v.trim())
+            {
+                return matched;
+            }
+        }
+    }
+    negotiate(accept_language(cx), t::locales())
+        .cloned()
+        .unwrap_or(topcoat::l10n::locale!("en"))
+}
+
+fn build_styled_error_response(cx: &Cx, status: StatusCode) -> Result<Response> {
+    let loc = error_page_locale(cx);
+    let lang = loc.id().to_string();
+    let code = status.as_u16();
+    let (heading, detail) = if status == StatusCode::BAD_REQUEST {
+        (
+            t!(error_400_title).resolve_in(&loc).into_owned(),
+            t!(error_400_body).resolve_in(&loc).into_owned(),
+        )
+    } else {
+        (
+            t!(error_404_title).resolve_in(&loc).into_owned(),
+            t!(error_404_body).resolve_in(&loc).into_owned(),
+        )
+    };
+    let back_label = t!(media_back_discover).resolve_in(&loc).into_owned();
+
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html lang="{lang}" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{code} — {heading} — Mediarr</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.ico">
+<style>
+  *,*::before,*::after{{box-sizing:border-box}}
+  body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:1.5rem;background:#09090b;color:#e4e4e7;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif}}
+  .card{{width:100%;max-width:26rem;border-radius:1rem;border:1px solid rgba(39,39,42,.9);background:rgba(24,24,27,.65);padding:2rem;text-align:center}}
+  .logo{{margin:0 auto 1rem;width:2.25rem;height:2.25rem;border-radius:.5rem;background:#f4f4f5;color:#09090b;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.95rem}}
+  .code{{display:inline-block;margin-bottom:.75rem;padding:.2rem .6rem;border-radius:9999px;background:rgba(244,63,94,.12);color:#fda4af;border:1px solid rgba(244,63,94,.25);font-family:ui-monospace,SFMono-Regular,monospace;font-size:.75rem;font-weight:600}}
+  h1{{margin:0;font-size:1.35rem;font-weight:600;color:#fafafa;letter-spacing:-.01em}}
+  p{{margin:.65rem 0 1.5rem;font-size:.875rem;line-height:1.5;color:#a1a1aa}}
+  a{{display:inline-flex;align-items:center;gap:.4rem;padding:.55rem 1rem;border-radius:.5rem;background:#f4f4f5;color:#09090b;font-size:.875rem;font-weight:500;text-decoration:none;transition:background .15s}}
+  a:hover{{background:#fff}}
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="logo">M</div>
+    <div class="code">HTTP {code}</div>
+    <h1>{heading}</h1>
+    <p>{detail}</p>
+    <a href="/">&larr; {back_label}</a>
+  </main>
+</body>
+</html>"#
+    );
+
+    Ok(Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .body(Body::from(html))?)
+}
+
+impl Layer for ErrorPageLayer {
+    fn path(&self) -> Option<&Path> {
+        None
+    }
+
+    fn handle<'a>(&'a self, cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
+        Box::pin(async move {
+            let res = next.run(cx, body).await;
+            if wants_runtime_frame(cx) {
+                return res;
+            }
+            match res {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if matches!(status, StatusCode::NOT_FOUND | StatusCode::BAD_REQUEST) {
+                        let is_html = resp
+                            .headers()
+                            .get(header::CONTENT_TYPE)
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|ct| ct.contains("text/html"));
+                        if !is_html {
+                            return build_styled_error_response(cx, status);
+                        }
+                    }
+                    Ok(resp)
+                }
+                Err(err) => {
+                    let err = match err.downcast_cloned::<NotFoundError>() {
+                        Ok(_) => return build_styled_error_response(cx, StatusCode::NOT_FOUND),
+                        Err(err) => err,
+                    };
+                    let err = match err.downcast_cloned::<BadRequestError>() {
+                        Ok(_) => return build_styled_error_response(cx, StatusCode::BAD_REQUEST),
+                        Err(err) => err,
+                    };
+                    Err(err)
+                }
+            }
+        })
+    }
+}
 
 pub fn build_router(state: AppState, assets: Option<AssetBundle>) -> Router {
     let secure_cookies = state.config.auth.secure_cookies;
@@ -44,14 +210,30 @@ pub fn build_router(state: AppState, assets: Option<AssetBundle>) -> Router {
 
     let mut builder = module_router!()
         .discover()
+        .route(RouteFn::new(
+            Method::GET,
+            "/favicon.ico",
+            |_cx: &Cx, _body: Body| {
+                Box::pin(async move {
+                    Ok(Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "image/svg+xml")
+                        .header(header::CACHE_CONTROL, "public, max-age=86400")
+                        .body(Body::from(FAVICON_SVG))?)
+                })
+            },
+        ))
         .with(state)
         .with(AssetsEnabled(has_assets))
         .with(SessionTokenStore::new(MediarrCookieTokenStore::new(
             secure_cookies,
         )))
         .with(SessionLifetime(session_lifetime))
+        // Pathless layer renders styled HTML for unmatched 404 and bad-request 400 responses.
+        .layer(ErrorPageLayer)
         // For same-path layers (`/`), Topcoat executes the most recently registered layer first.
         // Register LocaleLayer before CookieLayer so cookies(cx) is ready when LocaleLayer runs.
+        .layer(ResponseStatusLayer)
         .layer(LocaleLayer)
         .layer(CookieLayer::new())
         .layer(RuntimeLayer::new());

@@ -1,11 +1,49 @@
 use std::time::Duration;
 
-use anyhow::{Context, bail};
-use reqwest::Client;
+use anyhow::Context;
+use reqwest::{Client, StatusCode};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::config::TmdbConfig;
 use crate::integrations::HealthStatus;
+
+#[derive(Debug, thiserror::Error)]
+pub enum TmdbError {
+    #[error("TMDB API key is not configured in config.toml ([metadata.tmdb].api_key)")]
+    NotConfigured,
+    #[error("Title not found on TMDB (HTTP 404)")]
+    NotFound,
+    #[error(
+        "TMDB API authentication failed (HTTP {0}); check [metadata.tmdb].api_key in config.toml"
+    )]
+    Unauthorized(StatusCode),
+    #[error("TMDB API returned HTTP {0}")]
+    HttpStatus(StatusCode),
+    #[error("TMDB request timed out")]
+    Timeout,
+    #[error("Could not connect to TMDB API")]
+    Connect,
+    #[error("TMDB request failed")]
+    Request,
+    #[error("Failed to parse TMDB API response")]
+    Decode,
+}
+
+pub fn is_not_found_error(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|cause| matches!(cause.downcast_ref::<TmdbError>(), Some(TmdbError::NotFound)))
+}
+
+fn map_reqwest_error(err: &reqwest::Error) -> TmdbError {
+    if err.is_timeout() {
+        TmdbError::Timeout
+    } else if err.is_connect() {
+        TmdbError::Connect
+    } else {
+        TmdbError::Request
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct TmdbClient {
@@ -226,7 +264,7 @@ impl TmdbClient {
         extra_params: &[(&str, String)],
     ) -> anyhow::Result<reqwest::RequestBuilder> {
         if !self.is_configured() {
-            bail!("TMDB API key is not configured in config.toml ([metadata.tmdb].api_key)");
+            return Err(TmdbError::NotConfigured.into());
         }
         let base = self.config.base_url.trim_end_matches('/');
         let url = format!("{base}{endpoint}");
@@ -244,14 +282,49 @@ impl TmdbClient {
         Ok(req.query(&params))
     }
 
-    pub async fn trending_movies(&self) -> anyhow::Result<Vec<MediaSummary>> {
-        let resp: PagedResponse<RawMultiItem> = self
-            .build_get("/trending/movie/week", &[])?
+    async fn get_json<T: DeserializeOwned>(
+        &self,
+        endpoint: &str,
+        extra_params: &[(&str, String)],
+    ) -> anyhow::Result<T> {
+        let resp = self
+            .build_get(endpoint, extra_params)?
             .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+            .await
+            .map_err(|err| {
+                let mapped = map_reqwest_error(&err);
+                tracing::warn!(
+                    endpoint,
+                    error = %err.without_url(),
+                    "TMDB HTTP request failed"
+                );
+                anyhow::Error::new(mapped)
+            })?;
+
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND {
+            return Err(TmdbError::NotFound.into());
+        }
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            return Err(TmdbError::Unauthorized(status).into());
+        }
+        if !status.is_success() {
+            return Err(TmdbError::HttpStatus(status).into());
+        }
+
+        resp.json::<T>().await.map_err(|err| {
+            tracing::warn!(
+                endpoint,
+                error = %err.without_url(),
+                "TMDB JSON decode failed"
+            );
+            anyhow::Error::new(TmdbError::Decode)
+        })
+    }
+
+    pub async fn trending_movies(&self) -> anyhow::Result<Vec<MediaSummary>> {
+        let resp: PagedResponse<RawMultiItem> =
+            self.get_json("/trending/movie/week", &[]).await?;
         Ok(resp
             .results
             .into_iter()
@@ -261,13 +334,7 @@ impl TmdbClient {
     }
 
     pub async fn trending_tv(&self) -> anyhow::Result<Vec<MediaSummary>> {
-        let resp: PagedResponse<RawMultiItem> = self
-            .build_get("/trending/tv/week", &[])?
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let resp: PagedResponse<RawMultiItem> = self.get_json("/trending/tv/week", &[]).await?;
         Ok(resp
             .results
             .into_iter()
@@ -277,13 +344,7 @@ impl TmdbClient {
     }
 
     pub async fn popular_movies(&self) -> anyhow::Result<Vec<MediaSummary>> {
-        let resp: PagedResponse<RawMultiItem> = self
-            .build_get("/movie/popular", &[])?
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let resp: PagedResponse<RawMultiItem> = self.get_json("/movie/popular", &[]).await?;
         Ok(resp
             .results
             .into_iter()
@@ -292,13 +353,7 @@ impl TmdbClient {
     }
 
     pub async fn popular_tv(&self) -> anyhow::Result<Vec<MediaSummary>> {
-        let resp: PagedResponse<RawMultiItem> = self
-            .build_get("/tv/popular", &[])?
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let resp: PagedResponse<RawMultiItem> = self.get_json("/tv/popular", &[]).await?;
         Ok(resp
             .results
             .into_iter()
@@ -312,17 +367,13 @@ impl TmdbClient {
             return Ok(Vec::new());
         }
         let resp: PagedResponse<RawMultiItem> = self
-            .build_get(
+            .get_json(
                 "/search/multi",
                 &[
                     ("query", trimmed.to_string()),
                     ("include_adult", "false".to_string()),
                 ],
-            )?
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
+            )
             .await?;
 
         Ok(resp
@@ -333,31 +384,19 @@ impl TmdbClient {
     }
 
     pub async fn movie_details(&self, tmdb_id: i64) -> anyhow::Result<MovieDetails> {
-        let details = self
-            .build_get(
-                &format!("/movie/{tmdb_id}"),
-                &[("append_to_response", "external_ids".to_string())],
-            )?
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<MovieDetails>()
-            .await?;
-        Ok(details)
+        self.get_json(
+            &format!("/movie/{tmdb_id}"),
+            &[("append_to_response", "external_ids".to_string())],
+        )
+        .await
     }
 
     pub async fn tv_details(&self, tmdb_id: i64) -> anyhow::Result<TvDetails> {
-        let details = self
-            .build_get(
-                &format!("/tv/{tmdb_id}"),
-                &[("append_to_response", "external_ids".to_string())],
-            )?
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<TvDetails>()
-            .await?;
-        Ok(details)
+        self.get_json(
+            &format!("/tv/{tmdb_id}"),
+            &[("append_to_response", "external_ids".to_string())],
+        )
+        .await
     }
 
     pub async fn season_details(
@@ -365,14 +404,8 @@ impl TmdbClient {
         tmdb_id: i64,
         season_number: i32,
     ) -> anyhow::Result<TvSeasonDetails> {
-        let details = self
-            .build_get(&format!("/tv/{tmdb_id}/season/{season_number}"), &[])?
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<TvSeasonDetails>()
-            .await?;
-        Ok(details)
+        self.get_json(&format!("/tv/{tmdb_id}/season/{season_number}"), &[])
+            .await
     }
 
     pub async fn health_check(&self) -> HealthStatus {
@@ -385,7 +418,11 @@ impl TmdbClient {
                     HealthStatus::healthy("Connected to TMDB API")
                 }
                 Ok(resp) => HealthStatus::unhealthy(format!("HTTP {}", resp.status())),
-                Err(err) => HealthStatus::unhealthy(err.to_string()),
+                Err(err) => {
+                    let mapped = map_reqwest_error(&err);
+                    tracing::warn!(error = %err.without_url(), "TMDB health check failed");
+                    HealthStatus::unhealthy(mapped.to_string())
+                }
             },
             Err(err) => HealthStatus::unhealthy(err.to_string()),
         }

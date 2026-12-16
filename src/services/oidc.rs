@@ -292,7 +292,7 @@ impl OidcClient {
 
     pub async fn health_check(&self) -> HealthStatus {
         if !self.config.enabled {
-            return HealthStatus::healthy("Disabled (local auth mode)");
+            return HealthStatus::disabled("Disabled (local auth mode)");
         }
         match self.discover().await {
             Ok(doc) => {

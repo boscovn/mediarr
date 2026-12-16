@@ -2,23 +2,48 @@ use topcoat::Result;
 use topcoat::context::{Cx, context};
 use topcoat::metadata::Metadata;
 use topcoat::router::error::{SeeOther, see_other};
-use topcoat::router::{href, page, query_params, route};
+use topcoat::router::{href, page, route};
 use topcoat::view::{View, class, view};
 
 use crate::components::{alert_box, app_shell};
 use crate::db;
 use crate::i18n::{active_locale_code, strip_isolates, t};
-use crate::integrations::HealthStatus;
+use crate::integrations::{HealthState, HealthStatus};
 use crate::services::auth::require_admin;
+use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
 use crate::services::languages::{LanguagePreference, format_preference_summary};
 use crate::services::notifications;
 use crate::services::oidc::OidcClient;
 use crate::state::AppState;
 
-#[query_params]
-struct StatusQuery {
-    msg: Option<String>,
-    err: Option<String>,
+fn localize_health_message(cx: &Cx, raw: &str) -> String {
+    match raw {
+        "Connected to TMDB API" => t!(health_tmdb_connected).resolve(cx).into_owned(),
+        "Disabled (local auth mode)" => t!(health_disabled_local_auth).resolve(cx).into_owned(),
+        "Disabled" => t!(admin_status_disabled).resolve(cx).into_owned(),
+        "API key not configured in config.toml" => {
+            t!(health_api_key_missing).resolve(cx).into_owned()
+        }
+        "URL or API key not configured in config.toml" => {
+            t!(health_url_or_api_key_missing).resolve(cx).into_owned()
+        }
+        "URL or topic not configured in config.toml" => {
+            t!(health_url_or_topic_missing).resolve(cx).into_owned()
+        }
+        "URL not configured in config.toml" => t!(health_url_missing).resolve(cx).into_owned(),
+        other => {
+            if let Some(inner) = other
+                .strip_prefix("Connected (")
+                .and_then(|s| s.strip_suffix(')'))
+            {
+                t!(health_connected_detail, detail: inner)
+                    .resolve(cx)
+                    .into_owned()
+            } else {
+                other.to_string()
+            }
+        }
+    }
 }
 
 #[page(with(Metadata::new().title(t!(title_admin_status))))]
@@ -26,10 +51,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let admin = require_admin(cx).await?;
     let state: &AppState = context(cx);
     let ui_locale = active_locale_code(cx);
-
-    let q = query_params::<StatusQuery>(cx).ok();
-    let msg = q.and_then(|q| q.msg.clone());
-    let err_msg = q.and_then(|q| q.err.clone());
+    let flash = take_flash(cx);
 
     let (
         tmdb_health,
@@ -154,15 +176,27 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     }
                 </div>
 
-                if let Some(m) = msg {
-                    alert_box(kind: "success", message: &m)
-                }
-                if let Some(e) = err_msg {
-                    alert_box(kind: "error", message: &e)
+                if let Some(ref fl) = flash {
+                    alert_box(kind: fl.kind.as_str(), message: &fl.message)
                 }
 
                 <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     for (name, health) in checks {
+                        let (pill_tone, dot_tone) = match health.state {
+                            HealthState::Healthy => (
+                                "bg-emerald-500/12 text-emerald-300 ring-emerald-500/25",
+                                "bg-emerald-400",
+                            ),
+                            HealthState::Disabled => (
+                                "bg-zinc-800/80 text-zinc-400 ring-zinc-700",
+                                "bg-zinc-500",
+                            ),
+                            HealthState::Unhealthy => (
+                                "bg-rose-500/12 text-rose-300 ring-rose-500/25",
+                                "bg-rose-400",
+                            ),
+                        };
+                        let health_msg = localize_health_message(cx, &health.message);
                         <div
                             class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4"
                         >
@@ -171,24 +205,24 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 <span
                                     class=(class!(
                                         "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1",
-                                        "bg-emerald-500/12 text-emerald-300 ring-emerald-500/25" if health.ok else "bg-rose-500/12 text-rose-300 ring-rose-500/25",
+                                        pill_tone,
                                     ))
                                 >
                                     <span
                                         class=(class!(
                                             "h-1.5 w-1.5 rounded-full",
-                                            "bg-emerald-400" if health.ok else "bg-rose-400",
+                                            dot_tone,
                                         ))
                                     ></span>
-                                    if health.ok {
-                                        (t!(admin_status_healthy))
-                                    } else {
-                                        (t!(admin_status_offline))
+                                    match health.state {
+                                        HealthState::Healthy => (t!(admin_status_healthy)),
+                                        HealthState::Disabled => (t!(admin_status_disabled)),
+                                        HealthState::Unhealthy => (t!(admin_status_offline)),
                                     }
                                 </span>
                             </div>
                             <p class="mt-2 font-mono text-xs text-zinc-400">
-                                (&health.message)
+                                (&health_msg)
                             </p>
                         </div>
                     }
@@ -380,16 +414,18 @@ pub async fn test_ntfy(cx: &Cx) -> Result<SeeOther> {
 
     match notifications::send_test(state, &admin.username).await {
         Ok(()) => {
-            let msg = t!(admin_status_ntfy_test_sent).resolve(cx).into_owned();
-            Ok(see_other(format!(
-                "{base}?msg={}",
-                urlencoding::encode(&msg)
-            )))
+            set_flash(cx, FlashMessage::success(FlashText::AdminNtfyTestSent));
+            Ok(see_other(base))
         }
-        Err(err) => Ok(see_other(format!(
-            "{base}?err={}",
-            urlencoding::encode(&err.to_string())
-        ))),
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+            Ok(see_other(base))
+        }
     }
 }
 
@@ -401,15 +437,17 @@ pub async fn refresh_jellyfin(cx: &Cx) -> Result<SeeOther> {
 
     match notifications::trigger_jellyfin_refresh(state).await {
         Ok(()) => {
-            let msg = t!(admin_status_jellyfin_refreshed).resolve(cx).into_owned();
-            Ok(see_other(format!(
-                "{base}?msg={}",
-                urlencoding::encode(&msg)
-            )))
+            set_flash(cx, FlashMessage::success(FlashText::AdminJellyfinRefreshed));
+            Ok(see_other(base))
         }
-        Err(err) => Ok(see_other(format!(
-            "{base}?err={}",
-            urlencoding::encode(&err.to_string())
-        ))),
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+            Ok(see_other(base))
+        }
     }
 }

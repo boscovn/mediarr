@@ -160,6 +160,8 @@ releases_episode_target = { $code } · Episodio
 releases_season_target = Temporada { $season } · Temporada completa
 releases_prowlarr_error = Error al buscar en Prowlarr: { $error }
 releases_tmdb_error = Error al consultar TMDB: { $error }
+releases_searching = Buscando en los indexadores de Prowlarr...
+releases_close = Cerrar
 
 # Media audio & dub languages
 lang_original_badge = Original: { $lang }
@@ -255,7 +257,35 @@ admin_status_jellyfin_disabled = Desactivado
 admin_status_jellyfin_refresh = Actualizar biblioteca de Jellyfin
 admin_status_jellyfin_refreshed = Actualización de biblioteca de Jellyfin iniciada
 admin_status_healthy = Activo
+admin_status_disabled = Desactivado
 admin_status_offline = Desconectado
+health_tmdb_connected = Conectado a la API de TMDB
+health_disabled_local_auth = Desactivado (modo de cuentas locales)
+health_connected_detail = Conectado ({ $detail })
+health_api_key_missing = Clave API no configurada en config.toml
+health_url_or_api_key_missing = URL o clave API no configuradas en config.toml
+health_url_or_topic_missing = URL o tema no configurados en config.toml
+health_url_missing = URL no configurada en config.toml
+
+# Auth validation & OIDC errors
+auth_err_invalid_email = Introduce una dirección de correo válida
+auth_err_invalid_username = El nombre de usuario debe tener entre 2 y 32 caracteres
+auth_err_password_too_short = La contraseña debe tener al menos 8 caracteres
+auth_err_local_reg_disabled = El registro local está desactivado en config.toml
+auth_err_public_reg_disabled = El registro público está desactivado en config.toml
+auth_err_already_registered = El correo o nombre de usuario ya está registrado
+oidc_err_disabled = La autenticación OIDC no está activada en config.toml
+oidc_err_invalid_callback = Parámetros de respuesta OIDC no válidos
+oidc_err_missing_code = Falta el código de autorización o el estado del proveedor OIDC
+oidc_err_denied = Inicio de sesión cancelado o denegado: { $detail }
+oidc_err_failed = Error al iniciar sesión con OIDC: { $detail }
+oidc_err_login = Error de acceso OIDC: { $detail }
+
+# HTTP error pages
+error_404_title = Página no encontrada
+error_404_body = La página solicitada no existe o ha sido movida.
+error_400_title = Solicitud no válida
+error_400_body = La URL o el parámetro de la solicitud no es válido.
 admin_status_movies_ratio = Películas (Disp. / Total)
 admin_status_series_episodes = Series / Episodios
 admin_status_pending_active = Pendientes / Descargas activas

@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod flash;
 pub mod importer;
 pub mod languages;
 pub mod notifications;

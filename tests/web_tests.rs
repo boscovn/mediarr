@@ -342,7 +342,7 @@ async fn oidc_authelia_lldap_group_mapping_and_auto_redirect_work_end_to_end() {
     assert!(status_html.contains("OIDC Only (Authelia)"));
     assert!(status_html.contains("Connected (Authelia"));
 
-    // 5. Replaying the same single-use state fails
+    // 5. Replaying the same single-use state fails and sets a signed flash error cookie
     let replay = client
         .get(format!(
             "{base}/auth/oidc/callback?code=authcode123&state={}",
@@ -352,14 +352,22 @@ async fn oidc_authelia_lldap_group_mapping_and_auto_redirect_work_end_to_end() {
         .await
         .unwrap();
     assert_eq!(replay.status(), StatusCode::SEE_OTHER);
-    assert!(
+    assert_eq!(
         replay
             .headers()
             .get("location")
             .unwrap()
             .to_str()
-            .unwrap()
-            .contains("error=")
+            .unwrap(),
+        "/login"
+    );
+    assert!(
+        replay
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .any(|v| v.to_str().unwrap_or("").contains("mediarr_flash=")),
+        "expected flash error cookie on replayed OIDC state"
     );
 
     // 6. Second non-admin OIDC user in `movie_vip` group gets movie auto-approve only & 403 on admin
@@ -684,9 +692,18 @@ async fn admin_status_displays_ntfy_health_and_sends_test_notification() {
         .unwrap()
         .to_str()
         .unwrap();
+    assert_eq!(loc, "/admin/status");
+    let after_ntfy = admin_client
+        .get(format!("{base}{loc}"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
     assert!(
-        loc.contains("msg="),
-        "expected success redirect after ntfy test, got {loc}"
+        after_ntfy.contains("Test notification sent to ntfy"),
+        "expected one-time flash confirmation after ntfy test"
     );
 
     // 3. Regular user is forbidden from triggering test notifications
@@ -815,9 +832,18 @@ async fn admin_status_displays_jellyfin_health_and_triggers_manual_refresh() {
         .unwrap()
         .to_str()
         .unwrap();
+    assert_eq!(loc, "/admin/status");
+    let after_jf = admin_client
+        .get(format!("{base}{loc}"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
     assert!(
-        loc.contains("msg="),
-        "expected success redirect after Jellyfin refresh, got {loc}"
+        after_jf.contains("Jellyfin library refresh triggered"),
+        "expected one-time flash confirmation after Jellyfin refresh"
     );
 
     // 3. Regular user is forbidden from triggering Jellyfin library refresh
@@ -849,7 +875,7 @@ async fn admin_status_displays_jellyfin_health_and_triggers_manual_refresh() {
     assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
 
     let recorded = jellyfin_server.received_requests().await.unwrap();
-    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded.len(), 3);
     for req in &recorded {
         assert_eq!(
             req.headers
@@ -1087,4 +1113,252 @@ async fn unix_socket_server_serves_ssr_pages_enforces_mode_and_cleans_up() {
 
     jf_handle.abort();
     ntfy_handle.abort();
+}
+
+#[tokio::test]
+async fn movie_and_tv_missing_tmdb_id_return_404_without_leaking_api_key() {
+    let tmdb_server = MockServer::start().await;
+    let secret_key = "tmdb_v3_secret_should_never_appear_in_html";
+
+    Mock::given(method("GET"))
+        .and(path("/movie/999999999"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&tmdb_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tv/999999999"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&tmdb_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.auth.secure_cookies = false;
+    cfg.metadata.tmdb.base_url = tmdb_server.uri();
+    cfg.metadata.tmdb.api_key = secret_key.into();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.downloads.qbittorrent.url = String::new();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool).unwrap();
+    let router = app::build_router(state, None);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let server_handle = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    let jar = Arc::new(Jar::default());
+    let client = reqwest::Client::builder()
+        .cookie_provider(jar)
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    // Register first admin user
+    let reg = client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "admin@tmdb404.test"),
+            ("username", "tmdb404admin"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg.status(), StatusCode::SEE_OTHER);
+
+    for missing_path in ["/movie/999999999", "/tv/999999999"] {
+        let resp = client
+            .get(format!("{base}{missing_path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "expected HTTP 404 for {missing_path}"
+        );
+        let html = resp.text().await.unwrap();
+        assert!(
+            html.contains("Back to Discover"),
+            "expected styled error page on {missing_path}"
+        );
+        assert!(
+            !html.contains(secret_key) && !html.contains("api_key="),
+            "HTML must never leak TMDB API key on {missing_path}"
+        );
+    }
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn medium_fixes_disabled_status_es_i18n_flash_and_styled_errors() {
+    let (base, server_handle) = spawn_test_app().await;
+
+    let jar = Arc::new(Jar::default());
+    let client = reqwest::Client::builder()
+        .cookie_provider(jar)
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    // 1. /favicon.ico returns 200 OK SVG
+    let fav = client
+        .get(format!("{base}/favicon.ico"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fav.status(), StatusCode::OK);
+    assert!(
+        fav.headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("image/svg+xml")
+    );
+
+    // 2. Styled 404 HTML page on unmatched route
+    let nf = client
+        .get(format!("{base}/does-not-exist"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(nf.status(), StatusCode::NOT_FOUND);
+    let nf_html = nf.text().await.unwrap();
+    assert!(nf_html.contains("<!DOCTYPE html>"));
+    assert!(nf_html.contains("HTTP 404"));
+    assert!(nf_html.contains("Back to Discover"));
+
+    // 3. Query-param banner injection is ignored on /login
+    let injected_login = client
+        .get(format!("{base}/login?error=Injected+banner+text"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!injected_login.contains("Injected banner text"));
+
+    // 4. Register first admin user
+    let reg = client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "admin@med.test"),
+            ("username", "medadmin"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg.status(), StatusCode::SEE_OTHER);
+
+    // 4b. Styled 400 HTML page on malformed path parameter when authenticated
+    let br = client
+        .get(format!("{base}/movie/abc"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(br.status(), StatusCode::BAD_REQUEST);
+    let br_html = br.text().await.unwrap();
+    assert!(br_html.contains("<!DOCTYPE html>"));
+    assert!(br_html.contains("HTTP 400"));
+
+    // 5. Query-param banner injection is ignored on /admin/users
+    let injected_users = client
+        .get(format!(
+            "{base}/admin/users?err=Injected+admin+err&msg=Injected+msg"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!injected_users.contains("Injected admin err"));
+    assert!(!injected_users.contains("Injected msg"));
+
+    // 6. Switch locale to Spanish (ES) and verify /admin/status shows neutral Desactivado badges & no BiDi isolates
+    let sw = client
+        .post(format!("{base}/locale"))
+        .header("Origin", &base)
+        .form(&[("locale", "es"), ("redirect", "/admin/status")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sw.status(), StatusCode::SEE_OTHER);
+
+    let status_es = client
+        .get(format!("{base}/admin/status"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        status_es.contains("Desactivado (modo de cuentas locales)"),
+        "expected Spanish disabled OIDC description"
+    );
+    assert!(
+        !status_es.contains("Disabled (local auth mode)"),
+        "English disabled description should not appear in ES"
+    );
+    assert!(
+        !status_es.contains('\u{2068}') && !status_es.contains('\u{2069}'),
+        "Fluent BiDi isolate marks must not leak into HTML"
+    );
+
+    // 7. Duplicate user creation in ES renders localized Spanish error once, then disappears on reload
+    let dup = client
+        .post(format!("{base}/admin/users/create"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "admin@med.test"),
+            ("username", "medadmin"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        dup.headers().get("location").unwrap().to_str().unwrap(),
+        "/admin/users"
+    );
+
+    let users_es = client
+        .get(format!("{base}/admin/users"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        users_es.contains("El correo o nombre de usuario ya está registrado"),
+        "expected localized Spanish duplicate user error"
+    );
+
+    // Reloading /admin/users must NOT replay the consumed flash banner
+    let users_es_reload = client
+        .get(format!("{base}/admin/users"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        !users_es_reload.contains("El correo o nombre de usuario ya está registrado"),
+        "flash banner must be one-time and not replay on refresh"
+    );
+
+    server_handle.abort();
 }

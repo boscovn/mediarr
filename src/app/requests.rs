@@ -11,14 +11,13 @@ use crate::components::{alert_box, app_shell, status_badge};
 use crate::db::requests as db_requests;
 use crate::i18n::t;
 use crate::services::auth::{require_admin, require_user};
+use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
 use crate::services::requests;
 use crate::state::AppState;
 
 #[query_params]
 struct RequestsQuery {
     status: Option<String>,
-    msg: Option<String>,
-    err: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -49,8 +48,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let status_filter = q
         .and_then(|q| q.status.clone())
         .unwrap_or_else(|| "all".to_string());
-    let msg = q.and_then(|q| q.msg.clone());
-    let err_msg = q.and_then(|q| q.err.clone());
+    let flash = take_flash(cx);
 
     let user_scope = if user.is_admin() { None } else { Some(user.id) };
     let list = db_requests::list_requests(
@@ -91,11 +89,8 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     </p>
                 </div>
 
-                if let Some(m) = msg {
-                    alert_box(kind: "success", message: &m)
-                }
-                if let Some(e) = err_msg {
-                    alert_box(kind: "error", message: &e)
+                if let Some(ref fl) = flash {
+                    alert_box(kind: fl.kind.as_str(), message: &fl.message)
                 }
 
                 <div class="inline-flex flex-wrap gap-1 rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-1">
@@ -269,15 +264,23 @@ pub async fn approve(cx: &Cx, Form(form): Form<ApproveForm>) -> Result<SeeOther>
     let base = href!(page).resolve(cx);
 
     match requests::approve_request(state, &admin, form.request_id, form.auto_search).await {
-        Ok(Some(info)) => Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&info)))),
-        Ok(None) => {
-            let msg = t!(requests_msg_approved).resolve(cx).into_owned();
-            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+        Ok(Some(info)) => {
+            set_flash(cx, FlashMessage::success(FlashText::Raw { message: info }));
+            Ok(see_other(base))
         }
-        Err(err) => Ok(see_other(format!(
-            "{base}?err={}",
-            urlencoding::encode(&err.to_string())
-        ))),
+        Ok(None) => {
+            set_flash(cx, FlashMessage::success(FlashText::RequestsApproved));
+            Ok(see_other(base))
+        }
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+            Ok(see_other(base))
+        }
     }
 }
 
@@ -294,13 +297,18 @@ pub async fn decline(cx: &Cx, Form(form): Form<DeclineForm>) -> Result<SeeOther>
 
     match requests::decline_request(state, &admin, form.request_id, note).await {
         Ok(()) => {
-            let msg = t!(requests_msg_declined).resolve(cx).into_owned();
-            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+            set_flash(cx, FlashMessage::success(FlashText::RequestsDeclined));
+            Ok(see_other(base))
         }
-        Err(err) => Ok(see_other(format!(
-            "{base}?err={}",
-            urlencoding::encode(&err.to_string())
-        ))),
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+            Ok(see_other(base))
+        }
     }
 }
 
@@ -312,12 +320,17 @@ pub async fn cancel(cx: &Cx, Form(form): Form<CancelForm>) -> Result<SeeOther> {
 
     match requests::cancel_request(state, &user, form.request_id).await {
         Ok(()) => {
-            let msg = t!(requests_msg_removed).resolve(cx).into_owned();
-            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+            set_flash(cx, FlashMessage::success(FlashText::RequestsRemoved));
+            Ok(see_other(base))
         }
-        Err(err) => Ok(see_other(format!(
-            "{base}?err={}",
-            urlencoding::encode(&err.to_string())
-        ))),
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+            Ok(see_other(base))
+        }
     }
 }

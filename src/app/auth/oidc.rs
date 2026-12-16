@@ -4,6 +4,7 @@ use topcoat::router::error::{SeeOther, see_other};
 use topcoat::router::{href, query_params, route};
 
 use crate::services::auth::start_user_session;
+use crate::services::flash::{FlashMessage, FlashText, set_flash};
 use crate::state::AppState;
 
 #[query_params]
@@ -18,12 +19,8 @@ struct OidcCallbackQuery {
 pub async fn login(cx: &Cx) -> Result<SeeOther> {
     let state: &AppState = context(cx);
     if !state.oidc.is_enabled() {
-        let url = format!(
-            "{}?error={}",
-            href!(crate::app::login::page).resolve(cx),
-            urlencoding::encode("OIDC authentication is not enabled in config.toml")
-        );
-        return Ok(see_other(url));
+        set_flash(cx, FlashMessage::error(FlashText::OidcDisabled));
+        return Ok(see_other(href!(crate::app::login::page).resolve(cx)));
     }
 
     match state
@@ -33,12 +30,13 @@ pub async fn login(cx: &Cx) -> Result<SeeOther> {
     {
         Ok(auth_url) => Ok(see_other(auth_url)),
         Err(err) => {
-            let url = format!(
-                "{}?error={}",
-                href!(crate::app::login::page).resolve(cx),
-                urlencoding::encode(&format!("OIDC login error: {err}"))
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::OidcLoginError {
+                    detail: err.to_string(),
+                }),
             );
-            Ok(see_other(url))
+            Ok(see_other(href!(crate::app::login::page).resolve(cx)))
         }
     }
 }
@@ -51,10 +49,8 @@ pub async fn callback(cx: &Cx) -> Result<SeeOther> {
     let q = match query_params::<OidcCallbackQuery>(cx) {
         Ok(q) => q,
         Err(_) => {
-            return Ok(see_other(format!(
-                "{login_base}?error={}",
-                urlencoding::encode("Invalid OIDC callback parameters")
-            )));
+            set_flash(cx, FlashMessage::error(FlashText::OidcInvalidCallback));
+            return Ok(see_other(login_base));
         }
     };
 
@@ -64,17 +60,18 @@ pub async fn callback(cx: &Cx) -> Result<SeeOther> {
             .as_deref()
             .filter(|s| !s.is_empty())
             .unwrap_or(provider_err.as_str());
-        return Ok(see_other(format!(
-            "{login_base}?error={}",
-            urlencoding::encode(&format!("Sign-in cancelled or denied: {desc}"))
-        )));
+        set_flash(
+            cx,
+            FlashMessage::error(FlashText::OidcDenied {
+                detail: desc.to_string(),
+            }),
+        );
+        return Ok(see_other(login_base));
     }
 
     let (Some(code), Some(oidc_state)) = (q.code.as_deref(), q.state.as_deref()) else {
-        return Ok(see_other(format!(
-            "{login_base}?error={}",
-            urlencoding::encode("Missing authorization code or state from OIDC provider")
-        )));
+        set_flash(cx, FlashMessage::error(FlashText::OidcMissingCode));
+        return Ok(see_other(login_base));
     };
 
     match state
@@ -86,9 +83,14 @@ pub async fn callback(cx: &Cx) -> Result<SeeOther> {
             start_user_session(cx, &user).await?;
             Ok(see_other(href!(crate::app::discover).resolve(cx)))
         }
-        Err(err) => Ok(see_other(format!(
-            "{login_base}?error={}",
-            urlencoding::encode(&format!("OIDC sign-in failed: {err}"))
-        ))),
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::OidcFailed {
+                    detail: err.to_string(),
+                }),
+            );
+            Ok(see_other(login_base))
+        }
     }
 }

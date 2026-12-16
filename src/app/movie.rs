@@ -12,14 +12,13 @@ use crate::db::media;
 use crate::i18n::t;
 use crate::integrations::tmdb::{MediaKind, MediaSummary};
 use crate::services::auth::{require_admin, require_user};
+use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
 use crate::services::importer;
 use crate::state::AppState;
 
 #[query_params]
 struct MoviesQuery {
     status: Option<String>,
-    msg: Option<String>,
-    err: Option<String>,
 }
 
 #[page(with(Metadata::new().title(t!(title_movies))))]
@@ -31,8 +30,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let status_filter = q
         .and_then(|q| q.status.clone())
         .unwrap_or_else(|| "all".to_string());
-    let msg = q.and_then(|q| q.msg.clone());
-    let err_msg = q.and_then(|q| q.err.clone());
+    let flash = take_flash(cx);
 
     let movies = media::list_movies(
         &state.db,
@@ -102,11 +100,8 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     }
                 </div>
 
-                if let Some(m) = msg {
-                    alert_box(kind: "success", message: &m)
-                }
-                if let Some(e) = err_msg {
-                    alert_box(kind: "error", message: &e)
+                if let Some(ref fl) = flash {
+                    alert_box(kind: fl.kind.as_str(), message: &fl.message)
                 }
 
                 <div class="inline-flex flex-wrap gap-1 rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-1">
@@ -162,16 +157,23 @@ pub async fn scan(cx: &Cx) -> Result<SeeOther> {
 
     match importer::scan_libraries(&state.db, &state.config.media).await {
         Ok(summary) => {
-            let msg = t!(
-                library_scan_done,
-                movies: summary.movies_matched,
-                episodes: summary.episodes_matched
-            ).resolve(cx).into_owned();
-            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+            set_flash(
+                cx,
+                FlashMessage::success(FlashText::LibraryScanDone {
+                    movies: summary.movies_matched,
+                    episodes: summary.episodes_matched,
+                }),
+            );
+            Ok(see_other(base))
         }
-        Err(err) => Ok(see_other(format!(
-            "{base}?err={}",
-            urlencoding::encode(&err.to_string())
-        ))),
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+            Ok(see_other(base))
+        }
     }
 }

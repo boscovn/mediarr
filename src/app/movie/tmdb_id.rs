@@ -4,9 +4,9 @@ use topcoat::context::{Cx, context};
 use topcoat::metadata::Metadata;
 use topcoat::router::content::Form;
 use topcoat::router::error::{SeeOther, see_other};
-use topcoat::router::{href, module_param, page, query_params, route};
-use topcoat::runtime::{shard, signal};
-use topcoat::view::{View, view};
+use topcoat::router::{StatusCode, href, module_param, page, route};
+use topcoat::runtime::{Signal, shard, signal};
+use topcoat::view::{View, emit, live, view};
 
 use crate::components::{
     alert_box, app_shell, detected_audio_badges, language_override_panel, status_badge,
@@ -14,7 +14,9 @@ use crate::components::{
 use crate::db::media::{self, UpsertMovie};
 use crate::db::requests as db_requests;
 use crate::i18n::{active_locale_code, strip_isolates, t};
+use crate::integrations::tmdb::is_not_found_error;
 use crate::services::auth::{require_admin, require_user};
+use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
 use crate::services::languages::{
     MediaLanguageOverride, format_preference_summary, language_display_name,
     normalize_language_code, normalize_language_list,
@@ -24,12 +26,6 @@ use crate::services::scorer::{ScoredRelease, format_bytes};
 use crate::state::AppState;
 
 module_param!(pub tmdb_id: i64 else bad_request);
-
-#[query_params]
-struct DetailQuery {
-    msg: Option<String>,
-    err: Option<String>,
-}
 
 #[derive(Deserialize)]
 pub struct RequestMovieForm {
@@ -78,10 +74,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let id = *tmdb_id(cx)?;
     let state: &AppState = context(cx);
     let ui_locale = active_locale_code(cx);
-
-    let q = query_params::<DetailQuery>(cx).ok();
-    let msg = q.and_then(|q| q.msg.clone());
-    let err_msg = q.and_then(|q| q.err.clone());
+    let flash = take_flash(cx);
 
     let local_movie = media::find_movie_by_tmdb(&state.db, id)
         .await
@@ -90,6 +83,11 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         .await
         .map_err(topcoat::Error::from_anyhow)?;
     let tmdb_details = state.tmdb.movie_details(id).await;
+    if let Err(ref err) = tmdb_details
+        && is_not_found_error(err)
+    {
+        crate::app::set_response_status(cx, StatusCode::NOT_FOUND);
+    }
 
     let search_open = signal(cx, || false);
 
@@ -147,11 +145,8 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         strip_isolates(&t!(lang_audio_label, summary: audio_summary.as_str()).resolve(cx));
 
                     <div class="space-y-6">
-                        if let Some(m) = msg {
-                            alert_box(kind: "success", message: &m)
-                        }
-                        if let Some(e) = err_msg {
-                            alert_box(kind: "error", message: &e)
+                        if let Some(ref fl) = flash {
+                            alert_box(kind: fl.kind.as_str(), message: &fl.message)
                         }
 
                         <section class="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900">
@@ -308,7 +303,11 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 effective: &effective_lang,
                             )
 
-                            movie_releases_shard(tmdb_id: id, active: $(search_open.get()))
+                            movie_releases_shard(
+                                tmdb_id: id,
+                                active: $(search_open.get()),
+                                search_open: search_open.clone(),
+                            )
                         }
                     </div>
                 }
@@ -359,11 +358,8 @@ pub async fn update_language(
         }
     };
 
-    let (override_cfg, msg) = if form.mode == "reset" {
-        (
-            MediaLanguageOverride::default(),
-            t!(lang_override_reset).resolve(cx).into_owned(),
-        )
+    let (override_cfg, flash_text) = if form.mode == "reset" {
+        (MediaLanguageOverride::default(), FlashText::LangOverrideReset)
     } else {
         let raw_langs = vec![form.lang_1, form.lang_2, form.lang_3];
         let normalized = normalize_language_list(&raw_langs);
@@ -378,7 +374,7 @@ pub async fn update_language(
                 prefer_dual_audio: parse_tri_bool(&form.prefer_dual_audio),
                 strict: parse_tri_bool(&form.strict_languages),
             },
-            t!(lang_override_saved).resolve(cx).into_owned(),
+            FlashText::LangOverrideSaved,
         )
     };
 
@@ -386,7 +382,8 @@ pub async fn update_language(
         .await
         .map_err(topcoat::Error::from_anyhow)?;
 
-    Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+    set_flash(cx, FlashMessage::success(flash_text));
+    Ok(see_other(base))
 }
 
 #[route(POST "./request")]
@@ -405,20 +402,23 @@ pub async fn request_movie(cx: &Cx, Form(form): Form<RequestMovieForm>) -> Resul
     match requests::request_movie(state, &user, id, note).await {
         Ok(req) => {
             let text = match req.status.as_str() {
-                "downloading" => t!(movie_req_downloading).resolve(cx).into_owned(),
-                "approved" => t!(movie_req_approved).resolve(cx).into_owned(),
-                "available" => t!(movie_req_available).resolve(cx).into_owned(),
-                _ => t!(movie_req_pending).resolve(cx).into_owned(),
+                "downloading" => FlashText::MovieReqDownloading,
+                "approved" => FlashText::MovieReqApproved,
+                "available" => FlashText::MovieReqAvailable,
+                _ => FlashText::MovieReqPending,
             };
-            Ok(see_other(format!(
-                "{base}?msg={}",
-                urlencoding::encode(&text)
-            )))
+            set_flash(cx, FlashMessage::success(text));
+            Ok(see_other(base))
         }
-        Err(err) => Ok(see_other(format!(
-            "{base}?err={}",
-            urlencoding::encode(&err.to_string())
-        ))),
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+            Ok(see_other(base))
+        }
     }
 }
 
@@ -489,138 +489,196 @@ pub async fn grab_movie(cx: &Cx, Form(form): Form<GrabMovieForm>) -> Result<SeeO
     .await
     {
         Ok(dl) => {
-            let msg = t!(grab_sent, title: dl.title.as_str()).resolve(cx).into_owned();
-            Ok(see_other(format!("{base}?msg={}", urlencoding::encode(&msg))))
+            set_flash(
+                cx,
+                FlashMessage::success(FlashText::GrabSent { title: dl.title }),
+            );
+            Ok(see_other(base))
         }
-        Err(err) => Ok(see_other(format!(
-            "{base}?err={}",
-            urlencoding::encode(&err.to_string())
-        ))),
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+            Ok(see_other(base))
+        }
     }
 }
 
 #[shard]
-async fn movie_releases_shard(cx: &Cx, tmdb_id: i64, active: bool) -> Result<impl View> {
+async fn movie_releases_shard(
+    cx: &Cx,
+    tmdb_id: i64,
+    active: bool,
+    search_open: Signal<bool>,
+) -> Result<impl View> {
     let _admin = require_admin(cx).await?;
 
-    let releases: Option<std::result::Result<Vec<ScoredRelease>, String>> = if !active {
-        None
-    } else {
-        let state: &AppState = context(cx);
-        let local_override = media::find_movie_by_tmdb(&state.db, tmdb_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|m| m.language_override())
-            .unwrap_or_default();
-        let lang_pref = local_override.resolve(&state.config.media.languages);
-
-        match state.tmdb.movie_details(tmdb_id).await {
-            Ok(details) => Some(
-                requests::search_movie_releases(
-                    state,
-                    &details.title,
-                    details.original_title.as_deref(),
-                    details.year(),
-                    details.imdb_id().as_deref(),
-                    details.original_language.as_deref(),
-                    &lang_pref,
-                )
-                .await
-                .map_err(|e| {
-                    let msg = format!("{e:#}");
-                    t!(releases_prowlarr_error, error: msg.as_str()).resolve(cx).into_owned()
-                }),
-            ),
-            Err(err) => {
-                let msg = err.to_string();
-                Some(Err(t!(releases_tmdb_error, error: msg.as_str()).resolve(cx).into_owned()))
-            }
-        }
-    };
-
     Ok(view! {
-        if let Some(res) = releases {
-            <section class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5">
-                <div class="border-b border-zinc-800/80 pb-3">
-                    <h2 class="text-base font-semibold tracking-tight text-zinc-100">
-                        (t!(releases_title))
-                    </h2>
-                    <p class="mt-0.5 text-xs text-zinc-400">
-                        (t!(releases_subtitle))
-                    </p>
-                </div>
-
-                match res {
-                    Err(err) => {
-                        alert_box(kind: "error", message: &err)
-                    }
-                    Ok(_list) if _list.is_empty() => {
-                        <p class="py-3 text-sm text-zinc-400">(t!(releases_none))</p>
-                    }
-                    Ok(list) => {
-                        <div class="overflow-x-auto">
-                            <table class="w-full text-left text-sm">
-                                <thead class="border-b border-zinc-800 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
-                                    <tr>
-                                        <th class="py-2.5 pr-4">(t!(releases_col_release))</th>
-                                        <th class="px-3 py-2.5">(t!(releases_col_indexer))</th>
-                                        <th class="px-3 py-2.5">(t!(releases_col_size))</th>
-                                        <th class="px-3 py-2.5">(t!(releases_col_seeds))</th>
-                                        <th class="px-3 py-2.5">(t!(releases_col_score))</th>
-                                        <th class="py-2.5 pl-3 text-right">(t!(releases_col_action))</th>
-                                    </tr>
-                                </thead>
-                                <tbody class="divide-y divide-zinc-800/60">
-                                    for scored in list.iter().take(40) {
-                                        <tr class="transition hover:bg-zinc-900/80">
-                                            <td class="py-3 pr-4">
-                                                <div class="text-sm font-medium text-zinc-100">(&scored.release.title)</div>
-                                                <div class="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
-                                                    if let Some(ref res_tag) = scored.meta.resolution {
-                                                        <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">(res_tag)</span>
-                                                    }
-                                                    if let Some(ref src) = scored.meta.source {
-                                                        <span class="rounded bg-zinc-800/80 px-1.5 py-0.5 text-zinc-300">(src)</span>
-                                                    }
-                                                    if let Some(ref codec) = scored.meta.codec {
-                                                        <span class="rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-zinc-400">(codec)</span>
-                                                    }
-                                                    detected_audio_badges(audio: &scored.meta.audio)
-                                                    if scored.rejected {
-                                                        <span class="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300">(t!(releases_rejected))</span>
-                                                    }
-                                                </div>
-                                            </td>
-                                            <td class="whitespace-nowrap px-3 py-3 text-xs text-zinc-400">(&scored.release.indexer)</td>
-                                            <td class="whitespace-nowrap px-3 py-3 font-mono text-xs tabular-nums text-zinc-300">(format_bytes(scored.release.size))</td>
-                                            <td class="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums text-emerald-400">(scored.release.seeder_count())</td>
-                                            <td class="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums text-zinc-200">(scored.score)</td>
-                                            <td class="whitespace-nowrap py-3 pl-3 text-right">
-                                                if let Some(dl_url) = scored.release.preferred_download_link() {
-                                                    <form method="POST" action=(href!(grab_movie, tmdb_id: tmdb_id))>
-                                                        <input type="hidden" name="title" value=(&scored.release.title)>
-                                                        <input type="hidden" name="indexer" value=(&scored.release.indexer)>
-                                                        <input type="hidden" name="download_url" value=(dl_url)>
-                                                        <input type="hidden" name="info_hash" value=(scored.release.info_hash.as_deref().unwrap_or(""))>
-                                                        <input type="hidden" name="size_bytes" value=(scored.release.size)>
-                                                        <button
-                                                            type="submit"
-                                                            class="rounded-md bg-zinc-100 px-3 py-1 text-xs font-medium text-zinc-950 transition hover:bg-white"
-                                                        >
-                                                            (t!(releases_grab))
-                                                        </button>
-                                                    </form>
-                                                }
-                                            </td>
-                                        </tr>
-                                    }
-                                </tbody>
-                            </table>
+        if active {
+            (live! {
+                let close_loading = search_open.clone();
+                emit! {
+                    <section class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5">
+                        <div class="flex items-start justify-between gap-3 border-b border-zinc-800/80 pb-3">
+                            <div>
+                                <h2 class="text-base font-semibold tracking-tight text-zinc-100">
+                                    (t!(releases_title))
+                                </h2>
+                                <p class="mt-0.5 text-xs text-zinc-400">
+                                    (t!(releases_subtitle))
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                @click=$(|_e| close_loading.set(false))
+                                class="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100"
+                            >
+                                (t!(releases_close))
+                            </button>
                         </div>
-                    }
+                        <div
+                            class="flex items-center gap-3 py-4 text-sm text-zinc-400"
+                            role="status"
+                            aria-live="polite"
+                        >
+                            <span
+                                class="inline-block h-4 w-4 animate-spin rounded-full border-2 border-zinc-700 border-t-zinc-100"
+                            ></span>
+                            <span>(t!(releases_searching))</span>
+                        </div>
+                    </section>
+                }?;
+
+                let state: &AppState = context(cx);
+                let local_override = media::find_movie_by_tmdb(&state.db, tmdb_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|m| m.language_override())
+                    .unwrap_or_default();
+                let lang_pref = local_override.resolve(&state.config.media.languages);
+
+                let res: std::result::Result<Vec<ScoredRelease>, String> =
+                    match state.tmdb.movie_details(tmdb_id).await {
+                        Ok(details) => requests::search_movie_releases(
+                            state,
+                            &details.title,
+                            details.original_title.as_deref(),
+                            details.year(),
+                            details.imdb_id().as_deref(),
+                            details.original_language.as_deref(),
+                            &lang_pref,
+                        )
+                        .await
+                        .map_err(|e| {
+                            let msg = e.to_string();
+                            t!(releases_prowlarr_error, error: msg.as_str())
+                                .resolve(cx)
+                                .into_owned()
+                        }),
+                        Err(err) => {
+                            let msg = err.to_string();
+                            Err(t!(releases_tmdb_error, error: msg.as_str())
+                                .resolve(cx)
+                                .into_owned())
+                        }
+                    };
+
+                emit! {
+                    <section class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5">
+                        <div class="flex items-start justify-between gap-3 border-b border-zinc-800/80 pb-3">
+                            <div>
+                                <h2 class="text-base font-semibold tracking-tight text-zinc-100">
+                                    (t!(releases_title))
+                                </h2>
+                                <p class="mt-0.5 text-xs text-zinc-400">
+                                    (t!(releases_subtitle))
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                @click=$(|_e| search_open.set(false))
+                                class="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100"
+                            >
+                                (t!(releases_close))
+                            </button>
+                        </div>
+
+                        match res {
+                            Err(err) => {
+                                alert_box(kind: "error", message: &err)
+                            }
+                            Ok(_list) if _list.is_empty() => {
+                                <p class="py-3 text-sm text-zinc-400">(t!(releases_none))</p>
+                            }
+                            Ok(list) => {
+                                <div class="overflow-x-auto">
+                                    <table class="w-full text-left text-sm">
+                                        <thead class="border-b border-zinc-800 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                                            <tr>
+                                                <th class="py-2.5 pr-4">(t!(releases_col_release))</th>
+                                                <th class="px-3 py-2.5">(t!(releases_col_indexer))</th>
+                                                <th class="px-3 py-2.5">(t!(releases_col_size))</th>
+                                                <th class="px-3 py-2.5">(t!(releases_col_seeds))</th>
+                                                <th class="px-3 py-2.5">(t!(releases_col_score))</th>
+                                                <th class="py-2.5 pl-3 text-right">(t!(releases_col_action))</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody class="divide-y divide-zinc-800/60">
+                                            for scored in list.iter().take(40) {
+                                                <tr class="transition hover:bg-zinc-900/80">
+                                                    <td class="py-3 pr-4">
+                                                        <div class="text-sm font-medium text-zinc-100">(&scored.release.title)</div>
+                                                        <div class="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
+                                                            if let Some(ref res_tag) = scored.meta.resolution {
+                                                                <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">(res_tag)</span>
+                                                            }
+                                                            if let Some(ref src) = scored.meta.source {
+                                                                <span class="rounded bg-zinc-800/80 px-1.5 py-0.5 text-zinc-300">(src)</span>
+                                                            }
+                                                            if let Some(ref codec) = scored.meta.codec {
+                                                                <span class="rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-zinc-400">(codec)</span>
+                                                            }
+                                                            detected_audio_badges(audio: &scored.meta.audio)
+                                                            if scored.rejected {
+                                                                <span class="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300">(t!(releases_rejected))</span>
+                                                            }
+                                                        </div>
+                                                    </td>
+                                                    <td class="whitespace-nowrap px-3 py-3 text-xs text-zinc-400">(&scored.release.indexer)</td>
+                                                    <td class="whitespace-nowrap px-3 py-3 font-mono text-xs tabular-nums text-zinc-300">(format_bytes(scored.release.size))</td>
+                                                    <td class="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums text-emerald-400">(scored.release.seeder_count())</td>
+                                                    <td class="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium tabular-nums text-zinc-200">(scored.score)</td>
+                                                    <td class="whitespace-nowrap py-3 pl-3 text-right">
+                                                        if let Some(dl_url) = scored.release.preferred_download_link() {
+                                                            <form method="POST" action=(href!(grab_movie, tmdb_id: tmdb_id))>
+                                                                <input type="hidden" name="title" value=(&scored.release.title)>
+                                                                <input type="hidden" name="indexer" value=(&scored.release.indexer)>
+                                                                <input type="hidden" name="download_url" value=(dl_url)>
+                                                                <input type="hidden" name="info_hash" value=(scored.release.info_hash.as_deref().unwrap_or(""))>
+                                                                <input type="hidden" name="size_bytes" value=(scored.release.size)>
+                                                                <button
+                                                                    type="submit"
+                                                                    class="rounded-md bg-zinc-100 px-3 py-1 text-xs font-medium text-zinc-950 transition hover:bg-white"
+                                                                >
+                                                                    (t!(releases_grab))
+                                                                </button>
+                                                            </form>
+                                                        }
+                                                    </td>
+                                                </tr>
+                                            }
+                                        </tbody>
+                                    </table>
+                                </div>
+                            }
+                        }
+                    </section>
                 }
-            </section>
+            })
         }
     })
 }
