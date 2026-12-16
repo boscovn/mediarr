@@ -6,8 +6,8 @@ payload="$(cat || true)"
 repo_root="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1] or "{}"); print(d.get("cwd") or (d.get("workspacePaths") or ["."])[0])' "$payload" 2>/dev/null || pwd)"
 
 check_port() {
-	local port="$1"
-	python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.15); sys.exit(0 if s.connect_ex(('127.0.0.1', $port)) == 0 else 1)" 2>/dev/null
+  local port="$1"
+  python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.15); sys.exit(0 if s.connect_ex(('127.0.0.1', $port)) == 0 else 1)" 2>/dev/null
 }
 
 cfg_status="missing"

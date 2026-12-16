@@ -1,0 +1,4 @@
+* text=auto eol=lf
+Cargo.lock linguist-generated=true
+devenv.lock linguist-generated=true
+flake.lock linguist-generated=true

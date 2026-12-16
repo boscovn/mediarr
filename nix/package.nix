@@ -3,6 +3,8 @@
   rustPlatform,
   pkg-config,
   tailwindcss_4,
+  aws-lc,
+  sqlite,
 }:
 
 let
@@ -35,6 +37,11 @@ rustPlatform.buildRustPackage {
   nativeBuildInputs = [
     pkg-config
     tailwindcss_4
+  ];
+
+  buildInputs = [
+    aws-lc
+    sqlite
   ];
 
   TAILWIND_CLI = "${tailwindcss_4}/bin/tailwindcss";

@@ -13,10 +13,14 @@ Mediarr is a self-hosted, single-binary Rust alternative to MediaManager + Jelly
 Rust, `cargo`, `tailwindcss_4`, `sqlite`, `pkg-config`, and `openssl` are provisioned by `devenv.nix`, **not** globally on PATH. Always execute Cargo commands inside `devenv`:
 
 ```bash
+devenv --no-tui shell -- check            # treefmt + clippy + nextest + cargo-deny + mdbook
 devenv --no-tui shell -- cargo clippy --all-targets -- -D warnings
 devenv --no-tui shell -- cargo test
-devenv --no-tui shell -- treefmt          # nixfmt + topcoat fmt --rustfmt
+devenv --no-tui shell -- treefmt          # nixfmt + taplo + shfmt + yamlfmt + topcoat fmt --rustfmt
 devenv --no-tui shell -- dev              # topcoat dev (bundles assets + hot reload on :3000)
+devenv --no-tui shell -- bootstrap-dev    # initialize config.toml and data/ directories
+devenv --no-tui shell -- docs-serve       # live mdBook docs preview on :3001
+devenv --no-tui shell -- db-reset         # wipe local data/mediarr.db* for clean-slate testing
 devenv --no-tui shell -- bundle-release   # release binary + topcoat asset bundle --release
 devenv up -d                              # start local qBittorrent (:8080)
 devenv processes down                     # stop local devenv processes
@@ -26,7 +30,7 @@ devenv processes down                     # stop local devenv processes
 - Never commit `config.toml`, `data/`, `*.db*`, `/assets`, or `/target`.
 
 ## Repository Map
-- `devenv.yaml`, `devenv.nix`, `.envrc` — NixOS toolchain, scripts, and `processes.qbittorrent`
+- `devenv.yaml`, `devenv.nix` — NixOS toolchain, scripts, and `processes.qbittorrent`
 - `config.example.toml` — Documented configuration template (pre-wired for `devenv up` dev defaults)
 - `migrations/` — Embedded SQLite migrations (`0001_initial.sql`, `0002_oidc.sql`, `0003_episode_requests.sql`). **Never edit applied migrations; always add a new numbered file.**
 - `src/config.rs` — Typed TOML config loader & startup validator

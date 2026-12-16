@@ -5,6 +5,7 @@ members = [".", "tools/bundle-assets"]
 name = "mediarr"
 version = "0.1.2"
 edition = "2024"
+rust-version = "1.99"
 license = "MIT"
 description = "Self-hosted media manager and request portal built with Rust and Tokio Topcoat"
 repository = "https://github.com/boscovn/mediarr"
@@ -13,10 +14,25 @@ readme = "README.md"
 keywords = ["media", "self-hosted", "jellyfin", "qbittorrent", "topcoat"]
 categories = ["web-programming::http-server", "multimedia"]
 
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+[lints.rust]
+unsafe_code = "forbid"
 
 [dependencies]
 anyhow = "1"

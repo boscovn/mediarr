@@ -53,18 +53,19 @@ Please make sure your PR respects these project invariants:
 
 ## 4. Local Development & Verification
 
-Mediarr uses **NixOS + [`devenv.sh`](https://devenv.sh/)** so Rust, Tailwind CSS v4, SQLite, and OpenSSL match CI. Run checks inside `devenv`:
+Mediarr uses **NixOS + [`devenv.sh`](https://devenv.sh/)** so Rust (`rust-toolchain.toml`), Tailwind CSS v4, SQLite, and OpenSSL match CI. Run checks inside `devenv`:
 
 ```bash
-# Format Rust + Topcoat templates
+# Run the full local verification suite (treefmt, clippy, nextest, cargo-deny, mdbook)
+devenv --no-tui shell -- check
+
+# Or run individual commands:
 devenv --no-tui shell -- treefmt
-
-# Lint (must pass with 0 warnings)
 devenv --no-tui shell -- cargo clippy --all-targets -- -D warnings
-
-# Run all unit, wiremock integration, importer, and Topcoat SSR web tests
 devenv --no-tui shell -- cargo test
 ```
+
+Additional convenience scripts inside `devenv`: `bootstrap-dev` (creates `config.toml` and `data/` dirs), `docs-serve` (live mdBook preview on `:3001`), and `db-reset` (clears local `data/mediarr.db*`).
 
 For UI changes, run the dev server (`devenv --no-tui shell -- dev`) and verify the affected pages in a browser (both desktop and mobile widths if layout changed). Screenshots in the PR description are always appreciated.
 
