@@ -8,7 +8,6 @@ body:
       value: |
         Thanks for reporting a bug! Please fill in as much detail as you can so it's easy to reproduce.
         **Remember to redact all API keys, passwords, OIDC client secrets, and private domains before submitting.**
-
   - type: input
     id: version
     attributes:
@@ -17,7 +16,6 @@ body:
       placeholder: "e.g., 0.1.0 / ghcr.io/boscovn/mediarr:latest / commit abc1234"
     validations:
       required: true
-
   - type: dropdown
     id: deployment
     attributes:
@@ -29,7 +27,6 @@ body:
         - Built from source (devenv / cargo)
     validations:
       required: true
-
   - type: textarea
     id: description
     attributes:
@@ -37,7 +34,6 @@ body:
       description: A clear and concise description of the bug.
     validations:
       required: true
-
   - type: textarea
     id: steps
     attributes:
@@ -49,7 +45,6 @@ body:
         3. Observe error '...'
     validations:
       required: true
-
   - type: textarea
     id: expected
     attributes:
@@ -57,21 +52,18 @@ body:
       description: What did you expect to happen instead?
     validations:
       required: true
-
   - type: textarea
     id: logs
     attributes:
       label: Relevant logs
       description: Paste any relevant Mediarr logs (or reverse proxy / qBittorrent / Prowlarr error responses).
       render: shell
-
   - type: textarea
     id: config
     attributes:
       label: Redacted config.toml snippet (optional)
       description: Include only the relevant sections of `config.toml` with all secrets replaced by `REDACTED`.
       render: toml
-
   - type: checkboxes
     id: checks
     attributes:

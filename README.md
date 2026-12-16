@@ -48,7 +48,7 @@ devenv up -d                         # local qBittorrent on :8080 (admin / admin
 dev                                  # Topcoat dev server with hot reload on :3000
 ```
 
-Common commands inside `devenv shell`: `dev`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `fmt-all`, `bundle-release`.
+Common commands inside `devenv shell`: `dev`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `treefmt`, `bundle-release`.
 
 ## Contributing
 

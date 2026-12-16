@@ -57,7 +57,7 @@ Mediarr uses **NixOS + [`devenv.sh`](https://devenv.sh/)** so Rust, Tailwind CSS
 
 ```bash
 # Format Rust + Topcoat templates
-devenv --no-tui shell -- fmt-all
+devenv --no-tui shell -- treefmt
 
 # Lint (must pass with 0 warnings)
 devenv --no-tui shell -- cargo clippy --all-targets -- -D warnings

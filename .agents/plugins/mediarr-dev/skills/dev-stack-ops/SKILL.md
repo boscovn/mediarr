@@ -31,7 +31,6 @@ It probes Mediarr (`:3000`), qBittorrent (`:8080` login + version), `config.toml
    ```bash
    devenv --no-tui shell -- dev
    ```
-   *(First run installs `topcoat-cli` via `setup-topcoat` if absent.)*
 
 3. **Build production binary + hashed asset bundle**:
    ```bash
@@ -40,7 +39,7 @@ It probes Mediarr (`:3000`), qBittorrent (`:8080` login + version), `config.toml
 
 4. **Full quality gate**:
    ```bash
-   devenv --no-tui shell -- bash -c "fmt-all && cargo clippy --all-targets -- -D warnings && cargo test"
+   devenv --no-tui shell -- bash -c "treefmt && cargo clippy --all-targets -- -D warnings && cargo test"
    ```
 
 ## Troubleshooting

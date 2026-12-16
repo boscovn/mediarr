@@ -15,7 +15,7 @@ Rust, `cargo`, `tailwindcss_4`, `sqlite`, `pkg-config`, and `openssl` are provis
 ```bash
 devenv --no-tui shell -- cargo clippy --all-targets -- -D warnings
 devenv --no-tui shell -- cargo test
-devenv --no-tui shell -- fmt-all          # cargo fmt + topcoat fmt
+devenv --no-tui shell -- treefmt          # nixfmt + topcoat fmt --rustfmt
 devenv --no-tui shell -- dev              # topcoat dev (bundles assets + hot reload on :3000)
 devenv --no-tui shell -- bundle-release   # release binary + topcoat asset bundle --release
 devenv up -d                              # start local qBittorrent (:8080)

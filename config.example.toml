@@ -130,7 +130,19 @@ negate = false
 
 [[indexers.scoring_rules]]
 name = "reject_cam"
-keywords = ["cam", "camrip", "hdcam", "ts", "telesync", "hdts", "screener", "dvdscr", "bdscr", "telecine", "tc"]
+keywords = [
+  "cam",
+  "camrip",
+  "hdcam",
+  "ts",
+  "telesync",
+  "hdts",
+  "screener",
+  "dvdscr",
+  "bdscr",
+  "telecine",
+  "tc",
+]
 score = -10000
 negate = false
 
