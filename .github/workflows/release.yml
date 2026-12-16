@@ -31,7 +31,7 @@ jobs:
             docker_arch: arm64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install musl toolchain
         run: |
           sudo apt-get update
@@ -77,13 +77,13 @@ jobs:
                    "docker-stage/${{ matrix.docker_arch }}/data"
           cp "${STAGE}/mediarr" "docker-stage/${{ matrix.docker_arch }}/mediarr"
           cp -r "${STAGE}/assets/." "docker-stage/${{ matrix.docker_arch }}/assets/"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
           path: |
             mediarr-*.tar.gz
             mediarr-*.tar.gz.sha256
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: docker-stage-${{ matrix.docker_arch }}
           path: docker-stage/${{ matrix.docker_arch }}
@@ -92,7 +92,7 @@ jobs:
     needs: [build-binaries]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: artifacts
@@ -102,7 +102,7 @@ jobs:
           cat artifacts/*.sha256 > artifacts/SHA256SUMS.txt
           cat artifacts/SHA256SUMS.txt
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           generate_release_notes: true
@@ -114,12 +114,12 @@ jobs:
     needs: [build-binaries]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: docker-stage-amd64
           path: docker-context/amd64
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: docker-stage-arm64
           path: docker-context/arm64
@@ -130,21 +130,21 @@ jobs:
             chmod 0755 "docker-context/${arch}/mediarr" "docker-context/${arch}/config" "docker-context/${arch}/data"
             chmod -R a+rX,go-w "docker-context/${arch}/assets"
           done
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: docker-context
           file: Dockerfile.release
