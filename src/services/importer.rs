@@ -14,7 +14,9 @@ use crate::db::media::{UpsertEpisode, UpsertMovie, UpsertSeason, UpsertTvShow};
 use crate::db::{media, requests};
 use crate::integrations::tmdb::{MediaSummary, TmdbClient};
 
-const VIDEO_EXTENSIONS: &[&str] = &["mkv", "mp4", "avi", "m4v", "mov", "ts", "webm"];
+const VIDEO_EXTENSIONS: &[&str] = &[
+    "mkv", "mp4", "avi", "m4v", "mov", "ts", "m2ts", "webm", "iso",
+];
 const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub"];
 const MIN_VIDEO_BYTES: u64 = 10 * 1024 * 1024; // 10 MiB in production (overridable in helpers)
 
