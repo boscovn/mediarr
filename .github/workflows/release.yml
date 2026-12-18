@@ -46,10 +46,13 @@ jobs:
           nix build --accept-flake-config .#release-tarball -o result-tarball
           nix build --accept-flake-config .#docker-image -o result-docker
       - name: Push packages to Cachix
-        if: secrets.CACHIX_AUTH_TOKEN != ''
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
         run: |
-          cachix push mediarr ./result-mediarr
-          nix build --accept-flake-config .#mediarr-static --no-link --print-out-paths | cachix push mediarr
+          if [ -n "${CACHIX_AUTH_TOKEN:-}" ]; then
+            cachix push mediarr ./result-mediarr
+            nix build --accept-flake-config .#mediarr-static --no-link --print-out-paths | cachix push mediarr
+          fi
       - name: Stage release tarball
         run: |
           mkdir -p release-out
