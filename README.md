@@ -39,16 +39,16 @@ Full deployment, configuration, and operations guides live in the **[Mediarr Doc
 
 ## Development
 
-Mediarr uses NixOS + [`devenv.sh`](https://devenv.sh) to provision Rust, Tailwind CSS v4, SQLite, and a local qBittorrent instance:
+Mediarr uses Nix Flakes + [`tack`](https://github.com/manic-systems/tack) + [`devenv.sh`](https://devenv.sh) to provision Rust, Tailwind CSS v4, SQLite, and a local qBittorrent instance:
 
 ```bash
-devenv shell
+nix develop --impure
 cp config.example.toml config.toml   # add your TMDB & Prowlarr keys
-devenv up -d                         # local qBittorrent on :8080 (admin / adminadmin)
+devenv-up                            # local qBittorrent on :8080 (admin / adminadmin)
 dev                                  # Topcoat dev server with hot reload on :3000
 ```
 
-Common commands inside `devenv shell`: `dev`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `treefmt`, `bundle-release`.
+Common commands inside `nix develop --impure`: `dev`, `check`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `treefmt` (or `nix fmt`), `bundle-release`, `tack update`.
 
 ## Contributing
 

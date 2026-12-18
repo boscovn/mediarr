@@ -1,24 +1,23 @@
 {
   "nodes": {
-    "nixpkgs": {
+    "empty": {
+      "flake": false,
       "locked": {
-        "lastModified": 1797333387,
-        "narHash": "sha256-9v7b6pvlx1WyNgmmyRbquy/NZUev21epOQBK3x6jFUM=",
-        "owner": "NixOS",
-        "repo": "nixpkgs",
-        "rev": "0e38b80e89954d74990f056730ca713b6d95cdd6",
-        "type": "github"
+        "narHash": "sha256-d6xi4mKdjkX2JFicDIv5niSzpyI0m/Hnm8GGAIU04kY=",
+        "type": "file",
+        "url": "file:///dev/null"
       },
       "original": {
-        "owner": "NixOS",
-        "ref": "nixos-unstable",
-        "repo": "nixpkgs",
-        "type": "github"
+        "type": "file",
+        "url": "file:///dev/null"
       }
     },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "empty": "empty",
+        "nixpkgs": [
+          "empty"
+        ]
       }
     }
   },

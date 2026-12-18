@@ -1,14 +1,21 @@
 {
   lib,
   rustPlatform,
+  runCommand,
   pkg-config,
   tailwindcss_4,
   aws-lc,
   sqlite,
+  cacert,
+  iconifyLucide,
 }:
 
 let
   cargoToml = builtins.fromTOML (builtins.readFile ../Cargo.toml);
+  iconifyCache = runCommand "mediarr-iconify-cache" { } ''
+    mkdir -p "$out"
+    ln -s ${iconifyLucide} "$out/lucide.json"
+  '';
 in
 rustPlatform.buildRustPackage {
   pname = cargoToml.package.name;
@@ -45,6 +52,7 @@ rustPlatform.buildRustPackage {
   ];
 
   TAILWIND_CLI = "${tailwindcss_4}/bin/tailwindcss";
+  ICONIFY_CACHE_DIR = "${iconifyCache}";
 
   cargoBuildFlags = [
     "-p"
@@ -55,6 +63,12 @@ rustPlatform.buildRustPackage {
 
   # Run unit & integration tests during checkPhase
   doCheck = true;
+
+  nativeCheckInputs = [ cacert ];
+
+  preCheck = ''
+    export SSL_CERT_FILE="${cacert}/etc/ssl/certs/ca-bundle.crt"
+  '';
 
   postInstall = ''
     mkdir -p "$out/share/mediarr/assets" "$out/share/doc/mediarr"

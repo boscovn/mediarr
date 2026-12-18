@@ -21,29 +21,29 @@ It probes Mediarr (`:3000`), qBittorrent (`:8080` login + version), `config.toml
 
 1. **Start local qBittorrent process** (isolated under `.devenv/state/qbittorrent`):
    ```bash
-   devenv up -d
+   nix run --impure .#devenv-up
    ```
    - qBittorrent UI: `http://127.0.0.1:8080` (pre-seeded dev login: `admin` / `adminadmin`, save path `./data/downloads`)
    - Prowlarr is configured as an external server instance in `config.toml` (`[indexers.prowlarr]`)
-   - Stop processes: `devenv processes down`
+   - Inside `nix develop --impure`, you can also run `devenv-up` directly.
 
 2. **Start Mediarr with hot-reload + bundled Tailwind v4 CSS**:
    ```bash
-   devenv --no-tui shell -- dev
+   nix develop --impure --command dev
    ```
 
 3. **Build production binary + hashed asset bundle**:
    ```bash
-   devenv --no-tui shell -- bundle-release
+   nix develop --impure --command bundle-release
    ```
 
 4. **Full quality gate**:
    ```bash
-   devenv --no-tui shell -- bash -c "treefmt && cargo clippy --all-targets -- -D warnings && cargo test"
+   nix develop --impure --command check
    ```
 
 ## Troubleshooting
 - **Tailwind CSS not loading (`404` or unstyled page)**: Run via `dev` (`topcoat dev`) or run `topcoat asset bundle` so `assets/` sits next to the binary.
 - **qBittorrent auth failing**: Check `.devenv/state/qbittorrent/qBittorrent/data/logs/qbittorrent.log` and ensure `[downloads.qbittorrent]` in `config.toml` matches `admin` / `adminadmin` (or your custom password).
 - **Prowlarr returns 0 search results**: Verify `[indexers.prowlarr]` in `config.toml` points to your Prowlarr server instance with at least one enabled **torrent** indexer (Usenet indexers are intentionally filtered out).
-- **Reset local dev qBittorrent state**: Stop processes with `devenv processes down`, remove `.devenv/state/qbittorrent`, and run `devenv up -d` to re-seed defaults.
+- **Reset local dev qBittorrent state**: Stop `devenv-up`, remove `.devenv/state/qbittorrent`, and run `nix run --impure .#devenv-up` to re-seed defaults.

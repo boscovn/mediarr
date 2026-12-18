@@ -17,6 +17,7 @@ fn watch_dir(dir: &Path) {
 
 fn main() {
     println!("cargo:rerun-if-env-changed=TAILWIND_CLI");
+    println!("cargo:rerun-if-env-changed=ICONIFY_CACHE_DIR");
     println!("cargo:rerun-if-changed=styles.css");
     watch_dir(Path::new("src"));
 
@@ -28,8 +29,11 @@ fn main() {
     }
     tw.render().unwrap();
 
-    topcoat::icon::iconify::BuildConfig::new()
-        .icon_set("lucide")
-        .stage()
-        .unwrap();
+    let mut iconify = topcoat::icon::iconify::BuildConfig::new().icon_set("lucide");
+    if let Ok(dir) = std::env::var("ICONIFY_CACHE_DIR")
+        && !dir.trim().is_empty()
+    {
+        iconify = iconify.cache_dir(dir);
+    }
+    iconify.stage().unwrap();
 }

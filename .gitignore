@@ -9,10 +9,12 @@
 # Nix / devenv / direnv
 /.devenv*
 /.direnv/
+/.envrc
 /devenv.local.nix
 /devenv.local.yaml
 /result
 /result-*
+/.agents/upstream/
 
 # Local configuration & secrets (keep config.example.toml tracked)
 /config.toml

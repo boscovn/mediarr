@@ -9,28 +9,29 @@ Mediarr is a self-hosted, single-binary Rust alternative to MediaManager + Jelly
 4. **External or local auth**: Supports OIDC with PKCE (`S256`) + LLDAP/Authelia `groups` → role & auto-approve mapping, alongside toggleable local Argon2id accounts.
 5. **Pure SSR + lightweight reactivity**: Render HTML on the server with Topcoat `#[page]` / `#[layout]` / `#[component]` / `#[shard]`. No SPA frameworks or client Wasm bundles.
 
-## Environment & Commands (NixOS + `devenv.sh`)
-Rust, `cargo`, `tailwindcss_4`, `sqlite`, `pkg-config`, and `openssl` are provisioned by `devenv.nix`, **not** globally on PATH. Always execute Cargo commands inside `devenv`:
+## Environment & Commands (NixOS + Flakes + `tack` + `devenv`)
+Rust, `cargo`, `tailwindcss_4`, `sqlite`, `pkg-config`, and `tack` are provisioned by `flake.nix` (`nix/devshell.nix`) via `devenv.flakeModule`, **not** globally on PATH. Always execute Cargo commands inside the Nix dev shell:
 
 ```bash
-devenv --no-tui shell -- check            # treefmt + clippy + nextest + cargo-deny + mdbook
-devenv --no-tui shell -- cargo clippy --all-targets -- -D warnings
-devenv --no-tui shell -- cargo test
-devenv --no-tui shell -- treefmt          # nixfmt + taplo + shfmt + yamlfmt + topcoat fmt --rustfmt
-devenv --no-tui shell -- dev              # topcoat dev (bundles assets + hot reload on :3000)
-devenv --no-tui shell -- bootstrap-dev    # initialize config.toml and data/ directories
-devenv --no-tui shell -- docs-serve       # live mdBook docs preview on :3001
-devenv --no-tui shell -- db-reset         # wipe local data/mediarr.db* for clean-slate testing
-devenv --no-tui shell -- bundle-release   # release binary + topcoat asset bundle --release
-devenv up -d                              # start local qBittorrent (:8080)
-devenv processes down                     # stop local devenv processes
+nix develop --impure --command check            # treefmt + clippy + nextest + cargo-deny + mdbook + nix flake check
+nix develop --impure --command cargo clippy --all-targets -- -D warnings
+nix develop --impure --command cargo test
+nix fmt                                         # nixfmt + taplo + shfmt + yamlfmt + rustfmt + topcoat fmt
+nix develop --impure --command dev              # topcoat dev (bundles assets + hot reload on :3000)
+nix develop --impure --command bootstrap-dev    # initialize config.toml and data/ directories
+nix develop --impure --command docs-serve       # live mdBook docs preview on :3001
+nix develop --impure --command db-reset         # wipe local data/mediarr.db* for clean-slate testing
+nix develop --impure --command bundle-release   # release binary + topcoat asset bundle --release
+nix run --impure .#devenv-up                    # start local qBittorrent (:8080) (or `devenv-up` inside `nix develop --impure`)
+tack update                                     # update all pinned Nix / iconify / topcoat inputs in .tack/
 ```
 
-- `build.rs` passes `TAILWIND_CLI` (`pkgs.tailwindcss_4`) to `topcoat::tailwind::BuildConfig::executable(...)` so NixOS never tries to execute an unpatched downloaded Linux binary.
+- `build.rs` passes `TAILWIND_CLI` (`pkgs.tailwindcss_4`) to `topcoat::tailwind::BuildConfig::executable(...)` and `ICONIFY_CACHE_DIR` (pinned `@iconify-json/lucide`) to `topcoat::icon::iconify::BuildConfig::cache_dir(...)` for offline Nix builds.
 - Never commit `config.toml`, `data/`, `*.db*`, `/assets`, or `/target`.
 
 ## Repository Map
-- `devenv.yaml`, `devenv.nix` — NixOS toolchain, scripts, and `processes.qbittorrent`
+- `flake.nix`, `.tack/` — Minimal recomposable Nix flake entry (`nixConfig` binary caches + `tack` pin resolver)
+- `nix/` — Modular `flake-parts` definitions (`default.nix`, `packages.nix`, `package.nix`, `nixos.nix`, `nixos-module.nix`, `treefmt.nix`, `devshell.nix`)
 - `config.example.toml` — Documented configuration template (pre-wired for `devenv up` dev defaults)
 - `migrations/` — Embedded SQLite migrations (`0001_initial.sql`, `0002_oidc.sql`, `0003_episode_requests.sql`). **Never edit applied migrations; always add a new numbered file.**
 - `src/config.rs` — Typed TOML config loader & startup validator
@@ -73,7 +74,7 @@ devenv processes down                     # stop local devenv processes
 - **Typography**: `font-display` serif for titles/section headers, clean sans for body copy, `font-mono` for years, ratings, `S01E02` codes, sizes, and scores.
 
 ## Definition of Done
-Before considering any code change complete, verify inside `devenv`:
-1. `devenv --no-tui shell -- cargo clippy --all-targets -- -D warnings` passes with 0 warnings.
-2. `devenv --no-tui shell -- cargo test` passes all unit, integration, and web SSR tests.
+Before considering any code change complete, verify inside the Nix dev shell:
+1. `nix develop --impure --command cargo clippy --all-targets -- -D warnings` passes with 0 warnings.
+2. `nix develop --impure --command cargo test` passes all unit, integration, and web SSR tests.
 3. Update `config.example.toml` and `README.md` if configuration keys or workflows changed.

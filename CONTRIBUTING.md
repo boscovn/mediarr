@@ -53,21 +53,21 @@ Please make sure your PR respects these project invariants:
 
 ## 4. Local Development & Verification
 
-Mediarr uses **NixOS + [`devenv.sh`](https://devenv.sh/)** so Rust (`rust-toolchain.toml`), Tailwind CSS v4, SQLite, and OpenSSL match CI. Run checks inside `devenv`:
+Mediarr uses **Nix Flakes + [`tack`](https://github.com/manic-systems/tack) + [`devenv.sh`](https://devenv.sh/)** so Rust (`rust-toolchain.toml`), Tailwind CSS v4, SQLite, and Iconify icons match CI. Run checks inside the dev shell:
 
 ```bash
-# Run the full local verification suite (treefmt, clippy, nextest, cargo-deny, mdbook)
-devenv --no-tui shell -- check
+# Run the full local verification suite (treefmt, clippy, nextest, cargo-deny, mdbook, nix flake check)
+nix develop --impure --command check
 
 # Or run individual commands:
-devenv --no-tui shell -- treefmt
-devenv --no-tui shell -- cargo clippy --all-targets -- -D warnings
-devenv --no-tui shell -- cargo test
+nix fmt
+nix develop --impure --command cargo clippy --all-targets -- -D warnings
+nix develop --impure --command cargo test
 ```
 
-Additional convenience scripts inside `devenv`: `bootstrap-dev` (creates `config.toml` and `data/` dirs), `docs-serve` (live mdBook preview on `:3001`), and `db-reset` (clears local `data/mediarr.db*`).
+Additional convenience scripts inside the dev shell: `bootstrap-dev` (creates `config.toml` and `data/` dirs), `docs-serve` (live mdBook preview on `:3001`), and `db-reset` (clears local `data/mediarr.db*`).
 
-For UI changes, run the dev server (`devenv --no-tui shell -- dev`) and verify the affected pages in a browser (both desktop and mobile widths if layout changed). Screenshots in the PR description are always appreciated.
+For UI changes, run the dev server (`nix develop --impure --command dev`) and verify the affected pages in a browser (both desktop and mobile widths if layout changed). Screenshots in the PR description are always appreciated.
 
 ---
 

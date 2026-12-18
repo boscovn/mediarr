@@ -28,6 +28,6 @@ Use this skill whenever modifying Mediarr's SQLite schema or database queries.
    - Add a test in `tests/core_tests.rs` exercising the new columns/queries.
    - Verify with:
      ```bash
-     devenv --no-tui shell -- bash -c "cargo clippy --all-targets -- -D warnings && cargo test"
+     nix develop --impure --command bash -c "cargo clippy --all-targets -- -D warnings && cargo test"
      ```
-   - Optional: inspect the live `./data/mediarr.db` schema via the `sqlite` MCP server or `devenv --no-tui shell -- sqlite3 ./data/mediarr.db ".schema"`.
+   - Optional: inspect the live `./data/mediarr.db` schema via the `sqlite` MCP server or `nix develop --impure --command sqlite3 ./data/mediarr.db ".schema"`.

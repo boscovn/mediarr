@@ -22,6 +22,6 @@ check_port 3000 && mediarr_status="up (:3000)"
 qbit_status="down"
 check_port 8080 && qbit_status="up (:8080)"
 
-msg="Mediarr live workspace status — config.toml: ${cfg_status} | sqlite: ${db_status} | Mediarr: ${mediarr_status} | qBittorrent: ${qbit_status}. Use \`devenv --no-tui shell -- ...\` for Cargo commands and \`devenv up -d\` for qBittorrent."
+msg="Mediarr live workspace status — config.toml: ${cfg_status} | sqlite: ${db_status} | Mediarr: ${mediarr_status} | qBittorrent: ${qbit_status}. Use \`nix develop --impure --command ...\` for Cargo commands and \`nix run --impure .#devenv-up\` for qBittorrent."
 
 python3 -c 'import json,sys; print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": sys.argv[1]}}]}))' "$msg"

@@ -1,0 +1,36 @@
+# tack pins — managed via `tack add` / `tack rm` / `tack update`
+# Nix reads .tack/pins.lock.json via `import ./.tack`
+
+[all_follow]
+nixpkgs = "nixpkgs"
+
+[inputs.nixpkgs]
+url = "github:NixOS/nixpkgs/nixos-unstable"
+
+[inputs.flake-parts]
+url = "github:hercules-ci/flake-parts"
+
+[inputs.devenv]
+url = "github:cachix/devenv"
+
+[inputs.rust-overlay]
+url = "github:oxalica/rust-overlay"
+
+[inputs.treefmt-nix]
+url = "github:numtide/treefmt-nix"
+
+[inputs.git-hooks]
+url = "github:cachix/git-hooks.nix"
+
+[inputs.iconify-lucide]
+type = "fixed"
+unpack = "file"
+url = "https://cdn.jsdelivr.net/npm/@iconify-json/lucide@1.2.168/icons.json"
+
+[inputs.topcoat]
+type = "fetch"
+url = "github:tokio-rs/topcoat"
+tag = "v{version}"
+
+[tack]
+recomposable = true

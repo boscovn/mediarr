@@ -41,9 +41,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
-      # TODO: remove --no-build once build.rs / nix/package.nix vendors @iconify-json/lucide for offline Nix builds
-      - name: Run nix flake check (evaluation)
-        run: nix flake check --no-build
+      - name: Run nix flake check
+        run: nix flake check --accept-flake-config
   docs:
     name: Build mdBook Docs
     runs-on: ubuntu-latest

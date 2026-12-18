@@ -31,6 +31,6 @@ Use this runbook whenever creating or editing routes under `src/app/` or shared 
 
 5. **Verify**:
    ```bash
-   devenv --no-tui shell -- bash -c "cargo clippy --all-targets -- -D warnings && cargo test"
+   nix develop --impure --command bash -c "cargo clippy --all-targets -- -D warnings && cargo test"
    ```
    When adding new pages or auth guards, add a smoke check in `tests/web_tests.rs`.

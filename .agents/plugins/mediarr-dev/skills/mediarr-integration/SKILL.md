@@ -41,5 +41,5 @@ Use this skill when adding or changing HTTP clients in `src/integrations/` or `s
 1. Add or update `wiremock` tests in `tests/core_tests.rs` (clients/importer) or `tests/web_tests.rs` (OIDC HTTP flow).
 2. Run:
    ```bash
-   devenv --no-tui shell -- bash -c "cargo clippy --all-targets -- -D warnings && cargo test"
+   nix develop --impure --command bash -c "cargo clippy --all-targets -- -D warnings && cargo test"
    ```

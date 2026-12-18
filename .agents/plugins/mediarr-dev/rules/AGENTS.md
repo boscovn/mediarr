@@ -1,6 +1,6 @@
 # Mediarr Plugin Rules
 
-- Always run `cargo` / `clippy` / `test` through `devenv --no-tui shell -- ...` so NixOS Rust, `tailwindcss_4`, and `sqlite` are in scope.
+- Always run `cargo` / `clippy` / `test` through `nix develop --impure --command ...` so NixOS Rust, `tailwindcss_4`, `ICONIFY_CACHE_DIR`, and `sqlite` are in scope.
 - Never print, echo, or commit secrets from `config.toml` (TMDB API key, Prowlarr API key, qBittorrent password, OIDC `client_secret`).
 - Treat existing files under `migrations/` as immutable once merged/applied; always create a new numbered `migrations/NNNN_*.sql` file for schema changes.
 - Every Topcoat `#[shard]` and `#[procedure]` must explicitly call `require_user(cx)` or `require_admin(cx)`.

@@ -1,53 +1,42 @@
 {
   description = "Mediarr — Self-hosted media manager and request portal built with Rust and Tokio Topcoat";
 
+  nixConfig = {
+    extra-substituters = [
+      "https://devenv.cachix.org"
+      "https://pre-commit-hooks.cachix.org"
+      "https://cache.manic.systems"
+    ];
+    extra-trusted-public-keys = [
+      "devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw="
+      "pre-commit-hooks.cachix.org-1:Pkk3Panw5AW24TOv6kz3PvLhlH8puAsJTBbOPmBo7Rc="
+      "cache.manic.systems-1:s6OZanN8Us8vRi0jVivP3qlMn0cYHBjBALKrNe5nH8s="
+    ];
+  };
+
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    empty = {
+      url = "file:///dev/null";
+      flake = false;
+    };
+    nixpkgs.follows = "empty";
   };
 
   outputs =
-    { self, nixpkgs }:
+    { self, ... }@args:
     let
-      supportedSystems = [
-        "x86_64-linux"
-        "aarch64-linux"
-      ];
-      forAllSystems =
-        f:
-        nixpkgs.lib.genAttrs supportedSystems (
-          system:
-          f {
-            inherit system;
-            pkgs = import nixpkgs { inherit system; };
-          }
-        );
+      inputs = (import ./.tack) {
+        overrides = args.tackOverrides or { };
+        flakeInputs = args;
+      };
     in
-    {
-      packages = forAllSystems (
-        { pkgs, ... }:
-        let
-          mediarr = pkgs.callPackage ./nix/package.nix { };
-        in
-        {
-          inherit mediarr;
-          default = mediarr;
-        }
-      );
-
-      overlays.default = final: _prev: {
-        mediarr = final.callPackage ./nix/package.nix { };
+    inputs.flake-parts.lib.mkFlake
+      {
+        inputs = inputs // {
+          inherit self;
+        };
+      }
+      {
+        imports = [ ./nix ];
       };
-
-      nixosModules = {
-        mediarr = import ./nix/nixos-module.nix self;
-        default = self.nixosModules.mediarr;
-      };
-
-      checks = forAllSystems (
-        { pkgs, system }:
-        {
-          mediarr = self.packages.${system}.mediarr;
-        }
-      );
-    };
 }
