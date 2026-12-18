@@ -32,7 +32,7 @@ tack update                                     # update all pinned Nix / iconif
 ## Repository Map
 - `flake.nix`, `.tack/` — Minimal recomposable Nix flake entry (`nixConfig` binary caches + `tack` pin resolver)
 - `nix/` — Modular `flake-parts` definitions (`default.nix`, `packages.nix`, `package.nix`, `nixos.nix`, `nixos-module.nix`, `treefmt.nix`, `devshell.nix`)
-- `config.example.toml` — Documented configuration template (pre-wired for `devenv up` dev defaults)
+- `config.example.toml` — Documented configuration template (pre-wired for `devenv-up` dev defaults)
 - `migrations/` — Embedded SQLite migrations (`0001_initial.sql`, `0002_oidc.sql`, `0003_episode_requests.sql`). **Never edit applied migrations; always add a new numbered file.**
 - `src/config.rs` — Typed TOML config loader & startup validator
 - `src/state.rs` — Shared `AppState` (`Config`, `SqlitePool`, `TmdbClient`, `ProwlarrClient`, `QbittorrentClient`, `OidcClient`, `worker_notify`)

@@ -9,9 +9,9 @@ Closes #
 <!-- Describe how you tested this change (automated tests + any manual UI/integration testing). -->
 <!-- For UI changes, screenshots are appreciated! -->
 
-- [ ] `devenv --no-tui shell -- fmt-all`
-- [ ] `devenv --no-tui shell -- cargo clippy --all-targets -- -D warnings`
-- [ ] `devenv --no-tui shell -- cargo test`
+- [ ] `nix fmt` (or `nix develop --impure --command check`)
+- [ ] `nix develop --impure --command cargo clippy --all-targets -- -D warnings`
+- [ ] `nix develop --impure --command cargo test`
 - [ ] Manually tested affected UI/workflows (if applicable)
 
 ## AI / Vibecoding Disclosure & Review Checklist

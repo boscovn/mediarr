@@ -10,8 +10,6 @@
 /.devenv*
 /.direnv/
 /.envrc
-/devenv.local.nix
-/devenv.local.yaml
 /result
 /result-*
 /.agents/upstream/

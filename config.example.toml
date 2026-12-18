@@ -30,7 +30,7 @@ trusted_proxies = []
 [media]
 # Bulk media & download directories — typically placed on a separate bulk drive/HDD/NAS
 # (keep downloads and libraries on the same filesystem so hardlinks work without copying).
-# For local development with `devenv up`, ./data/... is convenient; in production use e.g. /srv/media/...
+# For local development with `devenv-up`, ./data/... is convenient; in production use e.g. /srv/media/...
 movie_directory = "./data/media/movies"
 tv_directory = "./data/media/tv"
 download_directory = "./data/downloads"
@@ -150,7 +150,7 @@ negate = false
 url = "http://127.0.0.1:8080"
 # Optional: connect to a Unix domain socket bridge (e.g. socat) instead of TCP.
 # unix_socket = "/run/qbittorrent/qbittorrent.sock"
-# Matches the pre-seeded dev credentials in devenv.nix (`devenv up`). Change for production.
+# Matches the pre-seeded dev credentials in nix/devshell.nix (`devenv-up`). Change for production.
 username = "admin"
 password = "adminadmin"
 category_movies = "mediarr-movies"
