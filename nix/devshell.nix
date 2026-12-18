@@ -5,14 +5,9 @@
       config,
       pkgs,
       lib,
+      mediarrNix,
       ...
     }:
-    let
-      iconifyCache = pkgs.runCommand "mediarr-iconify-cache" { } ''
-        mkdir -p "$out"
-        ln -s ${inputs.iconify-lucide} "$out/lucide.json"
-      '';
-    in
     {
       devenv.shells.default = {
         devenv.root =
@@ -32,7 +27,8 @@
             mdbook
             cargo-nextest
             cargo-deny
-            act
+            shellcheck
+            skopeo
             tack
           ]
           ++ [
@@ -84,7 +80,7 @@
         env = {
           RUST_LOG = "mediarr=debug,topcoat=info,sqlx=warn";
           TAILWIND_CLI = lib.getExe pkgs.tailwindcss_4;
-          ICONIFY_CACHE_DIR = "${iconifyCache}";
+          ICONIFY_CACHE_DIR = "${mediarrNix.iconifyCache}";
           TOPCOAT_SRC = "${inputs.topcoat}";
         };
 
@@ -139,6 +135,8 @@
             cargo deny check
             echo "==> Docs (mdbook)"
             mdbook build docs
+            echo "==> ShellCheck"
+            shellcheck scripts/*.sh
             echo "==> Nix Flake (eval)"
             nix flake check --no-build
             echo "All checks passed!"
@@ -167,13 +165,13 @@
 
           test-release.exec = ''
             set -euo pipefail
-            exec act workflow_dispatch \
-              -W .github/workflows/release.yml \
-              -j build-binaries \
-              --matrix target:x86_64-unknown-linux-musl \
-              -P ubuntu-24.04=catthehacker/ubuntu:act-24.04 \
-              --input tag=v0.0.0-local \
-              "$@"
+            echo "==> Building static release tarball"
+            nix build --accept-flake-config .#release-tarball -o result-tarball
+            ls -lh result-tarball/
+            echo "==> Building OCI container image"
+            nix build --accept-flake-config .#docker-image -o result-docker
+            skopeo inspect docker-archive:./result-docker
+            echo "Release artifacts ready: ./result-tarball and ./result-docker"
           '';
         };
 

@@ -1,19 +1,12 @@
-{ inputs, ... }:
+{ ... }:
 {
   perSystem =
     {
       pkgs,
       lib,
-      system,
+      mediarrNix,
       ...
     }:
-    let
-      rustPkgs = import inputs.nixpkgs {
-        inherit system;
-        overlays = [ inputs.rust-overlay.overlays.default ];
-      };
-      rustToolchain = rustPkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
-    in
     {
       treefmt = {
         projectRootFile = "flake.nix";
@@ -24,7 +17,7 @@
           yamlfmt.enable = true;
           rustfmt = {
             enable = true;
-            package = rustToolchain;
+            package = mediarrNix.rustToolchain;
           };
         };
         settings = {

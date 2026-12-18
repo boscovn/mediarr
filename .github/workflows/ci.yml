@@ -5,52 +5,30 @@ on:
   pull_request:
 permissions:
   contents: read
-env:
-  CARGO_TERM_COLOR: always
 jobs:
-  rust:
-    name: Format, Clippy & Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Run tests
-        run: cargo test --locked
-  deny:
-    name: Cargo Deny
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny
-      - name: Run cargo-deny
-        run: cargo deny check
-  nix:
+  flake-check:
     name: Nix Flake Check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
+      - uses: cachix/cachix-action@v16
+        with:
+          name: mediarr
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: true
       - name: Run nix flake check
         run: nix flake check --accept-flake-config
-  docs:
-    name: Build mdBook Docs
+      - name: Push mediarr package to Cachix
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.CACHIX_AUTH_TOKEN != ''
+        run: nix build --accept-flake-config .#mediarr --no-link --print-out-paths | cachix push mediarr
+  advisories:
+    name: Cargo Deny Advisories
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Install mdBook
-        uses: taiki-e/install-action@v2
-        with:
-          tool: mdbook
-      - name: Build book
-        run: mdbook build docs
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - name: Check RustSec advisories
+        run: nix develop .#ci --accept-flake-config --command cargo deny check advisories

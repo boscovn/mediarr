@@ -13,7 +13,10 @@ Mediarr is a self-hosted, single-binary Rust alternative to MediaManager + Jelly
 Rust, `cargo`, `tailwindcss_4`, `sqlite`, `pkg-config`, and `tack` are provisioned by `flake.nix` (`nix/devshell.nix`) via `devenv.flakeModule`, **not** globally on PATH. Always execute Cargo commands inside the Nix dev shell:
 
 ```bash
-nix develop --impure --command check            # treefmt + clippy + nextest + cargo-deny + mdbook + nix flake check
+nix flake check --accept-flake-config           # pure Nix CI: mediarr + clippy + nextest + treefmt + deny-offline + docs + shellcheck
+nix build --accept-flake-config .#docker-image  # reproducible minimal OCI container image (load with `docker load < result`)
+nix build --accept-flake-config .#release-tarball # static musl release archive + sha256
+nix develop --impure --command check            # treefmt + clippy + nextest + cargo-deny + mdbook + shellcheck + nix flake eval
 nix develop --impure --command cargo clippy --all-targets -- -D warnings
 nix develop --impure --command cargo test
 nix fmt                                         # nixfmt + taplo + shfmt + yamlfmt + rustfmt + topcoat fmt
@@ -31,7 +34,7 @@ tack update                                     # update all pinned Nix / iconif
 
 ## Repository Map
 - `flake.nix`, `.tack/` — Minimal recomposable Nix flake entry (`nixConfig` binary caches + `tack` pin resolver)
-- `nix/` — Modular `flake-parts` definitions (`default.nix`, `packages.nix`, `package.nix`, `nixos.nix`, `nixos-module.nix`, `treefmt.nix`, `devshell.nix`)
+- `nix/` — Modular `flake-parts` definitions (`default.nix`, `rust.nix`, `packages.nix`, `docker.nix`, `checks.nix`, `nixos.nix`, `nixos-module.nix`, `treefmt.nix`, `devshell.nix`)
 - `config.example.toml` — Documented configuration template (pre-wired for `devenv-up` dev defaults)
 - `migrations/` — Embedded SQLite migrations (`0001_initial.sql`, `0002_oidc.sql`, `0003_episode_requests.sql`). **Never edit applied migrations; always add a new numbered file.**
 - `src/config.rs` — Typed TOML config loader & startup validator

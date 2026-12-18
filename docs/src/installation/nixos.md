@@ -10,10 +10,7 @@ In your NixOS `flake.nix`:
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    mediarr = {
-      url = "github:boscovn/mediarr";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    mediarr.url = "github:boscovn/mediarr";
   };
 
   outputs = { self, nixpkgs, mediarr, ... }: {
@@ -26,6 +23,19 @@ In your NixOS `flake.nix`:
     };
   };
 }
+```
+
+## Binary Cache (Cachix)
+
+Prebuilt `x86_64-linux` and `aarch64-linux` binaries are published to `mediarr.cachix.org`. Add it to your NixOS configuration to skip compiling Rust from source during `nixos-rebuild`:
+
+```nix
+nix.settings = {
+  extra-substituters = [ "https://mediarr.cachix.org" ];
+  extra-trusted-public-keys = [
+    "mediarr.cachix.org-1:3rPq+TKsHDcHyyIw6VPfTIy1z6UQ+mgijw89PsSLyg4="
+  ];
+};
 ```
 
 ## Enabling `services.mediarr`
@@ -79,3 +89,13 @@ services.mediarr = {
 | `services.mediarr.openFirewall` | `false` | Open the configured TCP port in the firewall. |
 
 The systemd service automatically runs `mediarr --check-config` in `ExecStartPre`, creates `/var/lib/mediarr` (`StateDirectory`) and `/run/mediarr` (`RuntimeDirectory`), and grants `ReadWritePaths` to `dataDir` and configured media/download directories.
+
+## Flake Outputs
+
+| Output | Description |
+| --- | --- |
+| `packages.<system>.mediarr` (`default`) | Mediarr binary + bundled Topcoat assets under `$out/share/mediarr/assets`. |
+| `packages.<system>.mediarr-static` | Statically linked `musl` binary + bundled assets. |
+| `packages.<system>.release-tarball` | Standalone `.tar.gz` release archive + `.sha256` checksum. |
+| `packages.<system>.docker-image` | Reproducible minimal OCI container image (`docker load < result`). |
+| `packages.<system>.docs` | Static mdBook documentation site. |

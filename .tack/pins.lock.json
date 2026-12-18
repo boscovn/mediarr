@@ -1,5 +1,6 @@
 {
   "$declared": {
+    "crane": "github:ipetkov/crane",
     "devenv": "github:cachix/devenv",
     "flake-parts": "github:hercules-ci/flake-parts",
     "git-hooks": "github:cachix/git-hooks.nix",
@@ -8,6 +9,15 @@
     "rust-overlay": "github:oxalica/rust-overlay",
     "topcoat": "github:tokio-rs/topcoat",
     "treefmt-nix": "github:numtide/treefmt-nix"
+  },
+  "crane": {
+    "type": "github",
+    "owner": "ipetkov",
+    "repo": "crane",
+    "rev": "d998cece3aa3e1b6bbb405f361af53b7e3682406",
+    "narHash": "sha256-u1XjFo2JhkMnUTMTEdR1GiI5LOnFJf24fobt1D9U9OQ=",
+    "lastModified": 1797383977,
+    "public": true
   },
   "devenv": {
     "type": "github",

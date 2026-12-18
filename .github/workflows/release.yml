@@ -12,10 +12,8 @@ on:
 permissions:
   contents: write
   packages: write
-env:
-  CARGO_TERM_COLOR: always
 jobs:
-  build-binaries:
+  build:
     name: Build (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -23,78 +21,66 @@ jobs:
         include:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
-            cc_env: CC_x86_64_unknown_linux_musl
             docker_arch: amd64
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-            cc_env: CC_aarch64_unknown_linux_musl
             docker_arch: arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - name: Install musl toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install musl target for active Rust toolchain
-        run: |
-          rustup show active-toolchain
-          rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        if: ${{ !env.ACT }}
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - uses: cachix/cachix-action@v16
         with:
-          key: release-${{ matrix.target }}
+          name: mediarr
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: true
       - name: Resolve release tag
         id: meta
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-      - name: Build static musl binary and bundle assets
+      - name: Build Nix packages (mediarr, static tarball, OCI image)
         run: |
-          export ${{ matrix.cc_env }}=musl-gcc
-          RUSTFLAGS="-C target-feature=+crt-static" \
-            cargo build --release --locked --target ${{ matrix.target }} -p mediarr
-          cargo build --release --locked -p bundle-assets
-
-          BIN="./target/${{ matrix.target }}/release/mediarr"
-          file "${BIN}"
-
-          STAGE="dist/mediarr-${{ steps.meta.outputs.tag }}-${{ matrix.target }}"
-          mkdir -p "${STAGE}/assets" "${STAGE}/contrib"
-          ./target/release/bundle-assets "${BIN}" "${STAGE}/assets"
-          cp "${BIN}" "${STAGE}/mediarr"
-          cp config.example.toml README.md LICENSE "${STAGE}/"
-          cp -r contrib/. "${STAGE}/contrib/"
-          chmod 0755 "${STAGE}/mediarr"
-          chmod -R a+rX,go-w "${STAGE}/assets"
-
-          tar -C dist -czf "mediarr-${{ steps.meta.outputs.tag }}-${{ matrix.target }}.tar.gz" \
-            "mediarr-${{ steps.meta.outputs.tag }}-${{ matrix.target }}"
-          sha256sum "mediarr-${{ steps.meta.outputs.tag }}-${{ matrix.target }}.tar.gz" \
-            > "mediarr-${{ steps.meta.outputs.tag }}-${{ matrix.target }}.tar.gz.sha256"
-
-          # Also stage minimal Docker context payload for this architecture
-          mkdir -p "docker-stage/${{ matrix.docker_arch }}/assets" \
-                   "docker-stage/${{ matrix.docker_arch }}/config" \
-                   "docker-stage/${{ matrix.docker_arch }}/data"
-          cp "${STAGE}/mediarr" "docker-stage/${{ matrix.docker_arch }}/mediarr"
-          cp -r "${STAGE}/assets/." "docker-stage/${{ matrix.docker_arch }}/assets/"
+          nix build --accept-flake-config .#mediarr -o result-mediarr
+          nix build --accept-flake-config .#release-tarball -o result-tarball
+          nix build --accept-flake-config .#docker-image -o result-docker
+      - name: Push packages to Cachix
+        if: secrets.CACHIX_AUTH_TOKEN != ''
+        run: |
+          cachix push mediarr ./result-mediarr
+          nix build --accept-flake-config .#mediarr-static --no-link --print-out-paths | cachix push mediarr
+      - name: Stage release tarball
+        run: |
+          mkdir -p release-out
+          SRC_TAR="$(echo result-tarball/mediarr-*.tar.gz)"
+          DST_NAME="mediarr-${{ steps.meta.outputs.tag }}-${{ matrix.target }}.tar.gz"
+          cp "${SRC_TAR}" "release-out/${DST_NAME}"
+          (cd release-out && sha256sum "${DST_NAME}" > "${DST_NAME}.sha256")
+          ls -lh release-out/
       - uses: actions/upload-artifact@v7
-        if: ${{ !env.ACT }}
         with:
           name: release-${{ matrix.target }}
           path: |
-            mediarr-*.tar.gz
-            mediarr-*.tar.gz.sha256
-      - uses: actions/upload-artifact@v7
-        if: ${{ !env.ACT }}
-        with:
-          name: docker-stage-${{ matrix.docker_arch }}
-          path: docker-stage/${{ matrix.docker_arch }}
+            release-out/*.tar.gz
+            release-out/*.tar.gz.sha256
+      - name: Push single-arch OCI image to GHCR
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          DOCKER_ARCH: ${{ matrix.docker_arch }}
+        run: |
+          REPO_LOWER="${REPO,,}"
+          nix develop .#ci --accept-flake-config --command skopeo copy \
+            --dest-creds "${GHCR_USER}:${GHCR_TOKEN}" \
+            --format oci \
+            docker-archive:./result-docker \
+            "docker://ghcr.io/${REPO_LOWER}:sha-${COMMIT_SHA}-${DOCKER_ARCH}"
   github-release:
     name: Publish GitHub Release
-    needs: [build-binaries]
+    needs: [build]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v8
@@ -107,7 +93,6 @@ jobs:
           cat artifacts/*.sha256 > artifacts/SHA256SUMS.txt
           cat artifacts/SHA256SUMS.txt
       - name: Create GitHub Release
-        if: ${{ !env.ACT }}
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
@@ -115,52 +100,38 @@ jobs:
           files: |
             artifacts/*.tar.gz
             artifacts/SHA256SUMS.txt
-  docker:
-    name: Publish GHCR Multi-Arch Image
-    needs: [build-binaries]
+  docker-manifest:
+    name: Publish GHCR Multi-Arch OCI Index
+    needs: [build]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: docker-stage-amd64
-          path: docker-context/amd64
-      - uses: actions/download-artifact@v8
-        with:
-          name: docker-stage-arm64
-          path: docker-context/arm64
-      - name: Ensure executable and directory permissions
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - name: Create and push multi-arch OCI manifest
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          for arch in amd64 arm64; do
-            mkdir -p "docker-context/${arch}/config" "docker-context/${arch}/data"
-            chmod 0755 "docker-context/${arch}/mediarr" "docker-context/${arch}/config" "docker-context/${arch}/data"
-            chmod -R a+rX,go-w "docker-context/${arch}/assets"
-          done
-      - uses: docker/setup-buildx-action@v4
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-      - uses: docker/login-action@v4
-        if: ${{ !env.ACT }}
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
-      - uses: docker/build-push-action@v7
-        with:
-          context: docker-context
-          file: Dockerfile.release
-          platforms: linux/amd64,linux/arm64
-          push: ${{ !env.ACT }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          set -euo pipefail
+          export REPO_LOWER="${REPO,,}"
+          VERSION="${RAW_TAG#v}"
+          TAGS=("${VERSION}")
+
+          if [[ "${VERSION}" != *-* ]]; then
+            MAJOR_MINOR="$(echo "${VERSION}" | cut -d. -f1,2)"
+            TAGS+=("${MAJOR_MINOR}" "latest")
+          fi
+
+          nix develop .#ci --accept-flake-config --command bash -euo pipefail -c '
+            printf "%s" "$GHCR_TOKEN" | regctl registry login ghcr.io -u "$GHCR_USER" --pass-stdin
+            for tag in "$@"; do
+              echo "==> Publishing ghcr.io/${REPO_LOWER}:${tag}"
+              regctl index create "ghcr.io/${REPO_LOWER}:${tag}" \
+                --ref "ghcr.io/${REPO_LOWER}:sha-${COMMIT_SHA}-amd64" \
+                --ref "ghcr.io/${REPO_LOWER}:sha-${COMMIT_SHA}-arm64"
+            done
+          ' -- "${TAGS[@]}"

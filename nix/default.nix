@@ -3,7 +3,10 @@
   imports = [
     inputs.devenv.flakeModule
     inputs.treefmt-nix.flakeModule
+    ./rust.nix
     ./packages.nix
+    ./docker.nix
+    ./checks.nix
     ./nixos.nix
     ./treefmt.nix
     ./devshell.nix

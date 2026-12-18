@@ -16,6 +16,9 @@ url = "github:cachix/devenv"
 [inputs.rust-overlay]
 url = "github:oxalica/rust-overlay"
 
+[inputs.crane]
+url = "github:ipetkov/crane"
+
 [inputs.treefmt-nix]
 url = "github:numtide/treefmt-nix"
 

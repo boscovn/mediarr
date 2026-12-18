@@ -6,7 +6,7 @@ Mediarr publishes multi-architecture (`linux/amd64`, `linux/arm64`) distroless c
 ghcr.io/boscovn/mediarr:latest
 ```
 
-The published release image packages a statically linked `musl` binary on top of `gcr.io/distroless/static-debian13:nonroot` (UID/GID `65532`) with no shell and a built-in `HEALTHCHECK` powered by `/app/mediarr healthcheck`.
+The published release image is built reproducibly with Nix (`nix build .#docker-image`) and packages a statically linked `musl` binary, CA certificates, and timezone data running as non-root UID/GID `65532` with no shell and a built-in `HEALTHCHECK` powered by `/app/mediarr healthcheck`.
 
 ## Quick Start with Docker Compose
 
