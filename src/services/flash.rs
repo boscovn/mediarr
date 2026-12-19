@@ -61,6 +61,15 @@ pub enum FlashText {
     TvReqDownloading,
     TvReqApproved,
     TvReqPending,
+    TvTrackedAll { title: String },
+    TvTrackedFuture { title: String },
+    TvUntracked { title: String },
+    TvSeasonMonitored { season: i32 },
+    TvSeasonUnmonitored { season: i32 },
+    TvEpisodeMonitored { code: String },
+    TvEpisodeUnmonitored { code: String },
+    TvSearchMissingDone { searched: usize, grabbed: usize },
+    TvSearchMissingNone,
     GrabSent { title: String },
     RequestsApproved,
     RequestsDeclined,
@@ -158,6 +167,41 @@ impl FlashText {
             Self::TvReqDownloading => t!(tv_req_downloading).resolve(cx).into_owned(),
             Self::TvReqApproved => t!(tv_req_approved).resolve(cx).into_owned(),
             Self::TvReqPending => t!(tv_req_pending).resolve(cx).into_owned(),
+            Self::TvTrackedAll { title } => t!(tv_tracked_all_flash, title: title.as_str())
+                .resolve(cx)
+                .into_owned(),
+            Self::TvTrackedFuture { title } => t!(tv_tracked_future_flash, title: title.as_str())
+                .resolve(cx)
+                .into_owned(),
+            Self::TvUntracked { title } => t!(tv_untracked_flash, title: title.as_str())
+                .resolve(cx)
+                .into_owned(),
+            Self::TvSeasonMonitored { season } => t!(tv_season_monitored_flash, season: *season)
+                .resolve(cx)
+                .into_owned(),
+            Self::TvSeasonUnmonitored { season } => {
+                t!(tv_season_unmonitored_flash, season: *season)
+                    .resolve(cx)
+                    .into_owned()
+            }
+            Self::TvEpisodeMonitored { code } => {
+                t!(tv_episode_monitored_flash, code: code.as_str())
+                    .resolve(cx)
+                    .into_owned()
+            }
+            Self::TvEpisodeUnmonitored { code } => {
+                t!(tv_episode_unmonitored_flash, code: code.as_str())
+                    .resolve(cx)
+                    .into_owned()
+            }
+            Self::TvSearchMissingDone { searched, grabbed } => t!(
+                tv_search_missing_done,
+                searched: *searched,
+                grabbed: *grabbed,
+            )
+            .resolve(cx)
+            .into_owned(),
+            Self::TvSearchMissingNone => t!(tv_search_missing_none).resolve(cx).into_owned(),
             Self::GrabSent { title } => t!(grab_sent, title: title.as_str())
                 .resolve(cx)
                 .into_owned(),
@@ -223,6 +267,13 @@ impl FlashMessage {
     pub fn info(text: FlashText) -> Self {
         Self {
             kind: FlashKind::Info,
+            text,
+        }
+    }
+
+    pub fn warning(text: FlashText) -> Self {
+        Self {
+            kind: FlashKind::Warning,
             text,
         }
     }

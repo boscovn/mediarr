@@ -342,7 +342,14 @@ pub async fn approve(cx: &Cx, Form(form): Form<ApproveForm>) -> Result<SeeOther>
 
     match requests::approve_request(state, &admin, form.request_id, form.auto_search).await {
         Ok(Some(info)) => {
-            set_flash(cx, FlashMessage::success(FlashText::Raw { message: info }));
+            let msg = if info.contains("auto-grab error") {
+                FlashMessage::error(FlashText::Raw { message: info })
+            } else if info.contains("no matching") {
+                FlashMessage::warning(FlashText::Raw { message: info })
+            } else {
+                FlashMessage::success(FlashText::Raw { message: info })
+            };
+            set_flash(cx, msg);
             Ok(see_other(base))
         }
         Ok(None) => {

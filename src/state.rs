@@ -22,6 +22,7 @@ pub struct AppState {
     pub ntfy: NtfyClient,
     pub jellyfin: JellyfinClient,
     pub worker_notify: Arc<Notify>,
+    pub monitor_notify: Arc<Notify>,
     pub flash_key: [u8; 32],
 }
 
@@ -47,11 +48,16 @@ impl AppState {
             ntfy,
             jellyfin,
             worker_notify: Arc::new(Notify::new()),
+            monitor_notify: Arc::new(Notify::new()),
             flash_key,
         })
     }
 
     pub fn wake_worker(&self) {
         self.worker_notify.notify_one();
+    }
+
+    pub fn wake_tv_monitor(&self) {
+        self.monitor_notify.notify_one();
     }
 }

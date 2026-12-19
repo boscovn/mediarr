@@ -87,7 +87,12 @@ pub async fn status_badge(cx: &Cx, status: &str) -> Result<impl View> {
             "bg-zinc-100/10 text-zinc-200 ring-white/15",
             "bg-zinc-200",
         ),
-        "pending" | "requested" | "wanted" | "queued" => (
+        "pending" => (
+            t!(status_pending).resolve(cx).into_owned(),
+            "bg-amber-500/12 text-amber-300 ring-amber-500/25",
+            "bg-amber-400",
+        ),
+        "requested" | "wanted" | "queued" => (
             t!(status_requested).resolve(cx).into_owned(),
             "bg-amber-500/12 text-amber-300 ring-amber-500/25",
             "bg-amber-400",
@@ -455,7 +460,11 @@ pub async fn media_card(
                 }
 
                 if let Some(st) = local_status {
-                    <div class="absolute right-2 top-2">status_badge(status: st)</div>
+                    <div
+                        class="absolute right-2 top-2 rounded-full bg-zinc-950/80 shadow-sm shadow-black/60"
+                    >
+                        status_badge(status: st)
+                    </div>
                 }
             </div>
 

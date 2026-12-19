@@ -195,18 +195,26 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                     </button>
                                                 </form>
                                             }
+                                            let is_active_dl = matches!(
+                                                dl.status.as_str(),
+                                                "queued" | "downloading",
+                                            );
                                             <form method="POST" action=(href!(remove))>
                                                 <input type="hidden" name="download_id" value=(dl.id)>
                                                 <input
                                                     type="hidden"
                                                     name="delete_from_client"
-                                                    value="false"
+                                                    value=(if is_active_dl { "true" } else { "false" })
                                                 >
                                                 <button
                                                     type="submit"
                                                     class="rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-400 transition hover:border-rose-500/30 hover:text-rose-300"
                                                 >
-                                                    (t!(activity_remove))
+                                                    if is_active_dl {
+                                                        (t!(activity_cancel_remove))
+                                                    } else {
+                                                        (t!(activity_remove))
+                                                    }
                                                 </button>
                                             </form>
                                         </div>
@@ -310,10 +318,15 @@ pub async fn remove(cx: &Cx, Form(form): Form<DownloadIdForm>) -> Result<SeeOthe
         .flatten();
 
     if let Some(ref dl) = existing {
-        if form.delete_from_client
-            && let Some(hash) = dl.info_hash.as_deref()
-        {
-            let _ = state.qbittorrent.delete_torrent(hash, false).await;
+        if form.delete_from_client && state.qbittorrent.is_configured() {
+            if let Some(hash) = dl.info_hash.as_deref().filter(|h| !h.trim().is_empty()) {
+                let _ = state.qbittorrent.delete_torrent(hash, false).await;
+            } else if let Ok(torrents) = state.qbittorrent.list_torrents(None, Some(&dl.tag)).await
+            {
+                for torrent in torrents {
+                    let _ = state.qbittorrent.delete_torrent(&torrent.hash, false).await;
+                }
+            }
         }
         if matches!(dl.status.as_str(), "queued" | "downloading") {
             let _ = worker::reconcile_failed_download_media(&state.db, dl).await;

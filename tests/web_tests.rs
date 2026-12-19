@@ -11,7 +11,7 @@ use reqwest::StatusCode;
 use reqwest::cookie::Jar;
 use reqwest::redirect::Policy;
 use tokio::net::TcpListener;
-use wiremock::matchers::{header, header_exists, method, path};
+use wiremock::matchers::{header, header_exists, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 async fn spawn_test_app() -> (String, tokio::task::JoinHandle<()>) {
@@ -1675,6 +1675,499 @@ async fn admin_can_remove_library_items_with_or_without_local_files_and_non_admi
         .await
         .unwrap();
     assert!(lib_html_after.contains("deleted 1 local file(s)"));
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn tv_tracking_and_monitor_toggles_enforce_auto_approve_tv_rbac() {
+    let tmdb_server = MockServer::start().await;
+    let prowlarr_server = MockServer::start().await;
+    let qbit_server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/tv/99100"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 99100,
+            "name": "Dark Matter",
+            "original_language": "en",
+            "overview": "Multiverse sci-fi thriller.",
+            "first_air_date": "2024-05-08",
+            "status": "Returning Series",
+            "number_of_seasons": 1,
+            "seasons": [
+                { "season_number": 1, "name": "Season 1", "episode_count": 2 }
+            ]
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/tv/99100/season/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "season_number": 1,
+            "name": "Season 1",
+            "episodes": [
+                { "season_number": 1, "episode_number": 1, "name": "Are You Happy in Your Life?", "air_date": "2024-05-08" },
+                { "season_number": 1, "episode_number": 2, "name": "Trip of a Lifetime", "air_date": "2024-05-08" }
+            ]
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .and(query_param("query", "Dark Matter S01E01"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "guid": "dm-s01e01",
+                "title": "Dark.Matter.S01E01.1080p.WEB-DL.x265-GRP",
+                "indexer": "TestIdx",
+                "indexerId": 1,
+                "size": 1500000000i64,
+                "seeders": 42,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:5555555555555555555555555555555555555555",
+                "infoHash": "5555555555555555555555555555555555555555"
+            }
+        ])))
+        .mount(&prowlarr_server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/add"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&qbit_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.auth.secure_cookies = false;
+    cfg.metadata.tmdb.base_url = tmdb_server.uri();
+    cfg.metadata.tmdb.api_key = "test-tmdb".into();
+    cfg.indexers.prowlarr.url = prowlarr_server.uri();
+    cfg.indexers.prowlarr.api_key = "test-prowlarr".into();
+    cfg.downloads.qbittorrent.url = qbit_server.uri();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+    let router = app::build_router(state, None);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let server_handle = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    let admin_client = reqwest::Client::builder()
+        .cookie_provider(Arc::new(Jar::default()))
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+    let trusted_client = reqwest::Client::builder()
+        .cookie_provider(Arc::new(Jar::default()))
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+    let regular_client = reqwest::Client::builder()
+        .cookie_provider(Arc::new(Jar::default()))
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    // Register admin, trusted (auto_approve_tv), and regular user
+    assert_eq!(
+        admin_client
+            .post(format!("{base}/register"))
+            .header("Origin", &base)
+            .form(&[
+                ("email", "admin@track.test"),
+                ("username", "trackadmin"),
+                ("password", "supersecret99"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        trusted_client
+            .post(format!("{base}/register"))
+            .header("Origin", &base)
+            .form(&[
+                ("email", "trusted@track.test"),
+                ("username", "tracktrusted"),
+                ("password", "supersecret99"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        regular_client
+            .post(format!("{base}/register"))
+            .header("Origin", &base)
+            .form(&[
+                ("email", "regular@track.test"),
+                ("username", "trackregular"),
+                ("password", "supersecret99"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+
+    // Grant auto_approve_tv to trusted user
+    let trusted_user = mediarr::db::users::find_by_login(&pool, "tracktrusted")
+        .await
+        .unwrap()
+        .unwrap();
+    mediarr::db::users::update_permissions(&pool, trusted_user.id, "user", false, true)
+        .await
+        .unwrap();
+
+    // Regular user cannot see tracking panel or invoke tracking/monitoring routes
+    let regular_html = regular_client
+        .get(format!("{base}/tv/99100"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!regular_html.contains("Automatic Episode Tracking"));
+
+    for (endpoint, params) in [
+        (
+            "/tv/99100/track",
+            vec![("action", "track"), ("mode", "all_missing")],
+        ),
+        (
+            "/tv/99100/monitor-season",
+            vec![("season_number", "1"), ("monitored", "true")],
+        ),
+        (
+            "/tv/99100/monitor-episode",
+            vec![
+                ("season_number", "1"),
+                ("episode_number", "1"),
+                ("monitored", "true"),
+            ],
+        ),
+        ("/tv/99100/search-missing", vec![]),
+    ] {
+        let resp = regular_client
+            .post(format!("{base}{endpoint}"))
+            .header("Origin", &base)
+            .form(&params)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "regular user should be forbidden from {endpoint}"
+        );
+    }
+
+    // Trusted user with auto_approve_tv can track show, toggle episode, search missing, and untrack
+    let trusted_html = trusted_client
+        .get(format!("{base}/tv/99100"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(trusted_html.contains("Automatic Episode Tracking"));
+
+    let track_resp = trusted_client
+        .post(format!("{base}/tv/99100/track"))
+        .header("Origin", &base)
+        .form(&[("action", "track"), ("mode", "all_missing")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(track_resp.status(), StatusCode::SEE_OTHER);
+
+    let show = mediarr::db::media::find_tv_show_by_tmdb(&pool, 99100)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(show.monitored);
+
+    // Unmonitor S01E02 so only S01E01 is searched on search-missing
+    let ep_toggle = trusted_client
+        .post(format!("{base}/tv/99100/monitor-episode"))
+        .header("Origin", &base)
+        .form(&[
+            ("season_number", "1"),
+            ("episode_number", "2"),
+            ("monitored", "false"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ep_toggle.status(), StatusCode::SEE_OTHER);
+    assert!(
+        ep_toggle
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with("?season=1")
+    );
+
+    let search_resp = trusted_client
+        .post(format!("{base}/tv/99100/search-missing"))
+        .header("Origin", &base)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(search_resp.status(), StatusCode::SEE_OTHER);
+
+    let eps = mediarr::db::media::list_episodes(&pool, show.id)
+        .await
+        .unwrap();
+    assert_eq!(eps[0].status, "downloading");
+    assert_eq!(eps[1].status, "unmonitored");
+
+    // Untrack show
+    let untrack_resp = trusted_client
+        .post(format!("{base}/tv/99100/track"))
+        .header("Origin", &base)
+        .form(&[("action", "untrack")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(untrack_resp.status(), StatusCode::SEE_OTHER);
+    let show_after = mediarr::db::media::find_tv_show_by_tmdb(&pool, 99100)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!show_after.monitored);
+
+    // Toggle season monitor back on
+    let season_toggle = trusted_client
+        .post(format!("{base}/tv/99100/monitor-season"))
+        .header("Origin", &base)
+        .form(&[("season_number", "1"), ("monitored", "true")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(season_toggle.status(), StatusCode::SEE_OTHER);
+    let seasons = mediarr::db::media::list_seasons(&pool, show.id)
+        .await
+        .unwrap();
+    assert!(seasons[0].monitored);
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn qa_regressions_pending_badge_movie_downloading_guard_and_activity_cancel() {
+    let tmdb_server = MockServer::start().await;
+    let qbit_server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/movie/775"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 775,
+            "title": "A Trip to the Moon",
+            "original_language": "fr",
+            "overview": "Classic silent sci-fi.",
+            "release_date": "1902-09-01",
+            "runtime": 15,
+            "vote_average": 7.9,
+            "genres": []
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/auth/login"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&qbit_server)
+        .await;
+
+    // Fallback lookup by tag when info_hash is absent on download row
+    Mock::given(method("GET"))
+        .and(path("/api/v2/torrents/info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "hash": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+                "name": "Le voyage dans la lune",
+                "state": "metaDL",
+                "progress": 0.0,
+                "save_path": "/downloads",
+                "content_path": "",
+                "tags": "mediarr-1"
+            }
+        ])))
+        .mount(&qbit_server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/delete"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&qbit_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.auth.secure_cookies = false;
+    cfg.metadata.tmdb.base_url = tmdb_server.uri();
+    cfg.metadata.tmdb.api_key = "test-tmdb".into();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.downloads.qbittorrent.url = qbit_server.uri();
+
+    let pool = db::connect_in_memory().await.unwrap();
+
+    let movie = mediarr::db::media::upsert_movie(
+        &pool,
+        &mediarr::db::media::UpsertMovie {
+            tmdb_id: 775,
+            imdb_id: None,
+            title: "A Trip to the Moon".into(),
+            original_title: None,
+            original_language: Some("fr".into()),
+            overview: String::new(),
+            release_date: Some("1902-09-01".into()),
+            year: Some(1902),
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: Some(15),
+        },
+    )
+    .await
+    .unwrap();
+    mediarr::db::media::update_movie_status(&pool, movie.id, "downloading", None)
+        .await
+        .unwrap();
+
+    let dl = mediarr::db::downloads::create_download(
+        &pool,
+        &mediarr::db::downloads::NewDownload {
+            media_type: "movie".into(),
+            movie_id: Some(movie.id),
+            tv_show_id: None,
+            season_number: None,
+            episode_number: None,
+            request_id: None,
+            title: "Le voyage dans la lune".into(),
+            indexer_name: "YTS".into(),
+            info_hash: None,
+            download_url: "magnet:?xt=urn:btih:deadbeef".into(),
+            size_bytes: 150_000_000,
+        },
+    )
+    .await
+    .unwrap();
+    mediarr::db::downloads::update_status(&pool, dl.id, "downloading", None)
+        .await
+        .unwrap();
+
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+    let router = app::build_router(state, None);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let server_handle = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    let admin_client = reqwest::Client::builder()
+        .cookie_provider(Arc::new(Jar::default()))
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    assert_eq!(
+        admin_client
+            .post(format!("{base}/register"))
+            .header("Origin", &base)
+            .form(&[
+                ("email", "admin@qa.test"),
+                ("username", "qaadmin"),
+                ("password", "supersecret99"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+
+    let admin_user = users::find_by_login(&pool, "qaadmin")
+        .await
+        .unwrap()
+        .unwrap();
+    mediarr::db::requests::create_request(
+        &pool,
+        admin_user.id,
+        "movie",
+        775,
+        Some(movie.id),
+        None,
+        None,
+        "pending",
+        None,
+    )
+    .await
+    .unwrap();
+
+    // 1. Movie in `downloading` status must hide the Request form
+    let movie_html = admin_client
+        .get(format!("{base}/movie/775"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!movie_html.contains("/movie/775/request"));
+
+    // 2. Pending request renders `Pending` badge
+    let reqs_html = admin_client
+        .get(format!("{base}/requests?status=pending"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(reqs_html.contains("Pending"));
+
+    // 3. Active download on /activity shows `Cancel & Remove` and cancels in qBittorrent by tag fallback
+    let act_html = admin_client
+        .get(format!("{base}/activity"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(act_html.contains("Cancel &amp; Remove") || act_html.contains("Cancel & Remove"));
+    assert!(act_html.contains("value=\"true\""));
+
+    let rm_resp = admin_client
+        .post(format!("{base}/activity/remove"))
+        .header("Origin", &base)
+        .form(&[
+            ("download_id", dl.id.to_string()),
+            ("delete_from_client", "true".to_string()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rm_resp.status(), StatusCode::SEE_OTHER);
 
     server_handle.abort();
 }

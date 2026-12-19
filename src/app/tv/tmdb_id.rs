@@ -7,7 +7,7 @@ use topcoat::metadata::Metadata;
 use topcoat::router::content::Form;
 use topcoat::router::error::{SeeOther, see_other};
 use topcoat::router::request::Bytes;
-use topcoat::router::{StatusCode, href, module_param, page, route};
+use topcoat::router::{StatusCode, href, module_param, page, query_params, route};
 use topcoat::runtime::{Signal, shard, signal};
 use topcoat::view::{View, class, emit, live, view};
 
@@ -18,13 +18,14 @@ use crate::db::media::{self, Episode, UpsertEpisode, UpsertSeason, UpsertTvShow}
 use crate::db::requests::EpisodeRef;
 use crate::i18n::{active_locale_code, strip_isolates, t};
 use crate::integrations::tmdb::{TvDetails, TvSeasonDetails, is_not_found_error};
-use crate::services::auth::{current_user, require_admin, require_user};
+use crate::services::auth::{current_user, require_admin, require_tv_manager, require_user};
 use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
 use crate::services::importer;
 use crate::services::languages::{
     MediaLanguageOverride, format_preference_summary, language_display_name,
     normalize_language_code, normalize_language_list,
 };
+use crate::services::monitor::{self, TrackMode};
 use crate::services::requests::{self, GrabTarget};
 use crate::services::scorer::{ScoredRelease, format_bytes};
 use crate::state::AppState;
@@ -65,6 +66,34 @@ pub struct LanguageOverrideForm {
 pub struct RemoveLibraryForm {
     #[serde(default)]
     pub delete_files: String,
+}
+
+#[derive(Deserialize)]
+pub struct TrackTvForm {
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub mode: String,
+}
+
+#[derive(Deserialize)]
+pub struct MonitorSeasonForm {
+    pub season_number: i32,
+    #[serde(default)]
+    pub monitored: String,
+}
+
+#[derive(Deserialize)]
+pub struct MonitorEpisodeForm {
+    pub season_number: i32,
+    pub episode_number: i32,
+    #[serde(default)]
+    pub monitored: String,
+}
+
+#[query_params]
+struct TvDetailQuery {
+    season: Option<i32>,
 }
 
 fn parse_tri_bool(val: &str) -> Option<bool> {
@@ -114,15 +143,16 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    let local_files_count: usize = match local_show.as_ref() {
+    let local_episodes_all = match local_show.as_ref() {
         Some(show) => media::list_episodes(&state.db, show.id)
             .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|e| e.file_path.as_deref().is_some_and(|p| !p.trim().is_empty()))
-            .count(),
-        None => 0,
+            .unwrap_or_default(),
+        None => Vec::new(),
     };
+    let local_files_count: usize = local_episodes_all
+        .iter()
+        .filter(|e| e.file_path.as_deref().is_some_and(|p| !p.trim().is_empty()))
+        .count();
 
     let season_status_map: HashMap<i32, String> = local_seasons
         .iter()
@@ -133,16 +163,31 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     if let Err((_, true)) = tmdb_show {
         crate::app::set_response_status(cx, StatusCode::NOT_FOUND);
     }
-    let default_season = tmdb_show
-        .as_ref()
+    let requested_season = query_params::<TvDetailQuery>(cx)
         .ok()
-        .and_then(|s| {
-            s.seasons
-                .iter()
-                .find(|sn| sn.season_number > 0)
-                .map(|sn| sn.season_number)
+        .and_then(|q| q.season);
+    let default_season = requested_season
+        .filter(|&sn| {
+            tmdb_show
+                .as_ref()
+                .ok()
+                .is_some_and(|s| s.seasons.iter().any(|item| item.season_number == sn))
+        })
+        .or_else(|| {
+            tmdb_show.as_ref().ok().and_then(|s| {
+                s.seasons
+                    .iter()
+                    .find(|sn| sn.season_number > 0)
+                    .map(|sn| sn.season_number)
+            })
         })
         .unwrap_or(1);
+
+    let is_tracked = local_show.as_ref().is_some_and(|s| s.monitored);
+    let has_monitored_scope = is_tracked
+        || local_seasons.iter().any(|s| s.monitored)
+        || local_episodes_all.iter().any(|e| e.monitored);
+    let can_manage_tracking = user.can_auto_approve_tv();
 
     let active_season = signal(cx, move || default_season);
     let search_season = signal(cx, || 0i32);
@@ -287,6 +332,14 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                             </span>
                                             if let Some(ref ls) = local_show {
                                                 status_badge(status: &ls.status)
+                                            }
+                                            if is_tracked {
+                                                <span
+                                                    class="inline-flex items-center gap-1.5 rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-300 ring-1 ring-amber-500/25"
+                                                >
+                                                    <span class="h-1.5 w-1.5 rounded-full bg-amber-400"></span>
+                                                    (t!(tv_tracking_badge))
+                                                </span>
                                             }
                                             if let Some(ref ol) = orig_lang_badge {
                                                 <span
@@ -455,6 +508,110 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 current_override: &current_override,
                                 effective: &effective_lang
                             )
+                        }
+
+                        if can_manage_tracking {
+                            <section
+                                class="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5 sm:p-6"
+                            >
+                                <div
+                                    class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"
+                                >
+                                    <div class="space-y-1">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <h2
+                                                class="text-base font-semibold tracking-tight text-zinc-100"
+                                            >
+                                                (t!(tv_tracking_panel_title))
+                                            </h2>
+                                            if is_tracked {
+                                                <span
+                                                    class="inline-flex items-center gap-1.5 rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-300 ring-1 ring-amber-500/25"
+                                                >
+                                                    <span class="h-1.5 w-1.5 rounded-full bg-amber-400"></span>
+                                                    (t!(tv_tracking_active))
+                                                </span>
+                                            } else {
+                                                <span
+                                                    class="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] font-medium text-zinc-400 ring-1 ring-zinc-700"
+                                                >
+                                                    (t!(tv_tracking_inactive))
+                                                </span>
+                                            }
+                                        </div>
+                                        <p class="text-xs text-zinc-400">
+                                            (t!(tv_tracking_panel_hint))
+                                        </p>
+                                    </div>
+
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        if is_tracked {
+                                            <form
+                                                method="POST"
+                                                action=(href!(search_missing_tv, tmdb_id: id))
+                                            >
+                                                <button
+                                                    type="submit"
+                                                    class="h-9 rounded-lg border border-amber-400/35 bg-amber-500/12 px-3.5 text-xs font-semibold text-amber-200 transition hover:border-amber-400/60 hover:bg-amber-500/20 hover:text-amber-100"
+                                                >
+                                                    (t!(tv_search_missing_button))
+                                                </button>
+                                            </form>
+                                            <form method="POST" action=(href!(track_tv, tmdb_id: id))>
+                                                <input type="hidden" name="action" value="untrack">
+                                                <button
+                                                    type="submit"
+                                                    class="h-9 rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:bg-zinc-800 hover:text-white"
+                                                >
+                                                    (t!(tv_untrack_button))
+                                                </button>
+                                            </form>
+                                        } else {
+                                            <form
+                                                method="POST"
+                                                action=(href!(track_tv, tmdb_id: id))
+                                                class="flex flex-wrap items-center gap-2"
+                                            >
+                                                <input type="hidden" name="action" value="track">
+                                                <label class="sr-only" for="tv-track-mode">
+                                                    (t!(tv_tracking_mode_label))
+                                                </label>
+                                                <select
+                                                    id="tv-track-mode"
+                                                    name="mode"
+                                                    class="h-9 rounded-lg border border-zinc-800 bg-zinc-950 pl-3 pr-8 text-xs text-zinc-100 outline-none focus:border-zinc-600"
+                                                >
+                                                    <option value="all_missing" selected=(true)>
+                                                        (t!(tv_tracking_mode_all))
+                                                    </option>
+                                                    <option value="future_only">
+                                                        (t!(tv_tracking_mode_future))
+                                                    </option>
+                                                </select>
+                                                <button
+                                                    type="submit"
+                                                    class="h-9 rounded-lg bg-amber-400 px-4 text-xs font-semibold text-zinc-950 transition hover:bg-amber-300"
+                                                >
+                                                    (t!(tv_track_button))
+                                                </button>
+                                            </form>
+                                            if has_monitored_scope && local_show.is_some() {
+                                                <form
+                                                    method="POST"
+                                                    action=(href!(search_missing_tv, tmdb_id: id))
+                                                >
+                                                    <button
+                                                        type="submit"
+                                                        class="h-9 rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 hover:bg-zinc-800 hover:text-white"
+                                                    >
+                                                        (t!(tv_search_missing_button))
+                                                    </button>
+                                                </form>
+                                            }
+                                        }
+                                    </div>
+                                </div>
+                            </section>
                         }
 
                         <section
@@ -730,21 +887,31 @@ async fn tv_season_episodes_shard(
                 .into_owned()
         });
 
-    let local_episodes: HashMap<i32, Episode> =
+    let (local_season_monitored, local_episodes): (bool, HashMap<i32, Episode>) =
         match media::find_tv_show_by_tmdb(&state.db, tmdb_id)
             .await
             .ok()
             .flatten()
         {
-            Some(show) => media::list_episodes(&state.db, show.id)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|e| e.season_number == season)
-                .map(|e| (e.episode_number, e))
-                .collect(),
-            None => HashMap::new(),
+            Some(show) => {
+                let s_mon = media::list_seasons(&state.db, show.id)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|s| s.season_number == season)
+                    .is_some_and(|s| s.monitored);
+                let eps = media::list_episodes(&state.db, show.id)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|e| e.season_number == season)
+                    .map(|e| (e.episode_number, e))
+                    .collect();
+                (s_mon, eps)
+            }
+            None => (false, HashMap::new()),
         };
+    let can_manage_tracking = user.can_auto_approve_tv();
 
     let season_code = format!("S{season:02}");
     let search_whole_label = t!(tv_search_whole_season, code: season_code.as_str())
@@ -783,25 +950,62 @@ async fn tv_season_episodes_shard(
                                 (t!(media_episodes_count, count: sd.episodes.len()))
                             </span>
                         </div>
-                        if user.is_admin() {
-                            <button
-                                type="button"
-                                @click=$(|_e| {
-                                    search_season.set(season);
-                                    search_episode.set(0i32);
-                                })
-                                class="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 hover:bg-zinc-800 hover:text-white"
-                            >
-                                (&search_whole_label)
-                            </button>
-                        }
+                        <div class="flex flex-wrap items-center gap-2">
+                            if can_manage_tracking {
+                                <form
+                                    method="POST"
+                                    action=(href!(toggle_season_monitor, tmdb_id: tmdb_id))
+                                >
+                                    <input type="hidden" name="season_number" value=(season)>
+                                    <input
+                                        type="hidden"
+                                        name="monitored"
+                                        value=(if local_season_monitored {
+                                            "false"
+                                        } else {
+                                            "true"
+                                        })
+                                    >
+                                    <button
+                                        type="submit"
+                                        class=(class!(
+                                            "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition",
+                                            "border-amber-400/35 bg-amber-500/12 text-amber-200 hover:border-amber-400/60 hover:bg-amber-500/20" if local_season_monitored else "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-600 hover:bg-zinc-800 hover:text-white",
+                                        ))
+                                    >
+                                        if local_season_monitored {
+                                            <span class="h-1.5 w-1.5 rounded-full bg-amber-400"></span>
+                                            (t!(tv_season_monitor_off))
+                                        } else {
+                                            (t!(tv_season_monitor_on))
+                                        }
+                                    </button>
+                                </form>
+                            }
+                            if user.is_admin() {
+                                <button
+                                    type="button"
+                                    @click=$(|_e| {
+                                        search_season.set(season);
+                                        search_episode.set(0i32);
+                                    })
+                                    class="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 hover:bg-zinc-800 hover:text-white"
+                                >
+                                    (&search_whole_label)
+                                </button>
+                            }
+                        </div>
                     </div>
 
                     <form
+                        id="tv-episodes-request-form"
                         method="POST"
                         action=(href!(request_tv, tmdb_id: tmdb_id))
-                        class="space-y-4"
                     >
+                        <input type="hidden" name="active_season" value=(season)>
+                    </form>
+
+                    <div class="space-y-4">
                         <div
                             class="divide-y divide-zinc-800/70 rounded-lg border border-zinc-800/80 bg-zinc-950/70"
                         >
@@ -809,7 +1013,9 @@ async fn tv_season_episodes_shard(
                                 let ep_num = ep.episode_number;
                                 let local = local_episodes.get(&ep_num);
                                 let local_status = local.map(|e| e.status.as_str());
+                                let ep_monitored = local.is_some_and(|e| e.monitored);
                                 let is_available = local_status == Some("available");
+                                let is_downloading = local_status == Some("downloading");
                                 let ep_code = format!(
                                     "S{:02}E{:02}",
                                     ep.season_number,
@@ -839,6 +1045,7 @@ async fn tv_season_episodes_shard(
                                     >
                                         <input
                                             id=(ep_cb_id)
+                                            form="tv-episodes-request-form"
                                             type="checkbox"
                                             name="episode"
                                             value=(ep_value)
@@ -893,6 +1100,37 @@ async fn tv_season_episodes_shard(
                                         if let Some(st) = local_status {
                                             status_badge(status: st)
                                         }
+                                        if can_manage_tracking && !is_available && !is_downloading {
+                                            <form
+                                                method="POST"
+                                                action=(href!(toggle_episode_monitor, tmdb_id: tmdb_id))
+                                            >
+                                                <input
+                                                    type="hidden"
+                                                    name="season_number"
+                                                    value=(ep.season_number)
+                                                >
+                                                <input type="hidden" name="episode_number" value=(ep_num)>
+                                                <input
+                                                    type="hidden"
+                                                    name="monitored"
+                                                    value=(if ep_monitored { "false" } else { "true" })
+                                                >
+                                                <button
+                                                    type="submit"
+                                                    class=(class!(
+                                                        "rounded-md border px-2 py-1 text-[11px] font-medium transition",
+                                                        "border-amber-400/35 bg-amber-500/12 text-amber-200 hover:border-amber-400/60 hover:bg-amber-500/20" if ep_monitored else "border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100",
+                                                    ))
+                                                >
+                                                    if ep_monitored {
+                                                        (t!(tv_episode_monitor_off))
+                                                    } else {
+                                                        (t!(tv_episode_monitor_on))
+                                                    }
+                                                </button>
+                                            </form>
+                                        }
                                         if user.is_admin() {
                                             <button
                                                 type="button"
@@ -912,6 +1150,7 @@ async fn tv_season_episodes_shard(
 
                         <div class="flex flex-wrap items-center gap-2.5">
                             <input
+                                form="tv-episodes-request-form"
                                 type="text"
                                 name="note"
                                 placeholder=(&ep_note_placeholder)
@@ -919,6 +1158,7 @@ async fn tv_season_episodes_shard(
                                 class="h-9 w-full max-w-sm rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-600 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                             <button
+                                form="tv-episodes-request-form"
                                 type="submit"
                                 disabled=(no_selectable_episodes)
                                 class="h-9 rounded-lg bg-zinc-100 px-4 text-sm font-medium text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
@@ -930,11 +1170,182 @@ async fn tv_season_episodes_shard(
                                 }
                             </button>
                         </div>
-                    </form>
+                    </div>
                 </div>
             }
         }
     })
+}
+
+#[route(POST "./track")]
+pub async fn track_tv(cx: &Cx, Form(form): Form<TrackTvForm>) -> Result<SeeOther> {
+    let _user = require_tv_manager(cx).await?;
+    let id = *tmdb_id(cx)?;
+    let state: &AppState = context(cx);
+    let base = href!(page, tmdb_id: id).resolve(cx);
+
+    if form.action.trim() == "untrack" {
+        match monitor::untrack_tv_show(state, id).await {
+            Ok(Some(show)) => {
+                set_flash(
+                    cx,
+                    FlashMessage::success(FlashText::TvUntracked { title: show.title }),
+                );
+            }
+            Ok(None) => {}
+            Err(err) => {
+                set_flash(
+                    cx,
+                    FlashMessage::error(FlashText::Raw {
+                        message: err.to_string(),
+                    }),
+                );
+            }
+        }
+        return Ok(see_other(base));
+    }
+
+    let mode = TrackMode::from_form_str(&form.mode);
+    match monitor::track_tv_show(state, id, mode).await {
+        Ok(show) => {
+            let text = match mode {
+                TrackMode::AllMissing => FlashText::TvTrackedAll { title: show.title },
+                TrackMode::FutureOnly => FlashText::TvTrackedFuture { title: show.title },
+            };
+            set_flash(cx, FlashMessage::success(text));
+        }
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+        }
+    }
+    Ok(see_other(base))
+}
+
+#[route(POST "./monitor-season")]
+pub async fn toggle_season_monitor(
+    cx: &Cx,
+    Form(form): Form<MonitorSeasonForm>,
+) -> Result<SeeOther> {
+    let _user = require_tv_manager(cx).await?;
+    let id = *tmdb_id(cx)?;
+    let state: &AppState = context(cx);
+    let base = href!(page, tmdb_id: id).resolve(cx);
+    let redirect = format!("{base}?season={}", form.season_number);
+    let monitored = matches!(form.monitored.trim(), "true" | "1" | "on");
+
+    match monitor::toggle_season_monitoring(state, id, form.season_number, monitored).await {
+        Ok(_) => {
+            let text = if monitored {
+                FlashText::TvSeasonMonitored {
+                    season: form.season_number,
+                }
+            } else {
+                FlashText::TvSeasonUnmonitored {
+                    season: form.season_number,
+                }
+            };
+            set_flash(cx, FlashMessage::success(text));
+        }
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+        }
+    }
+    Ok(see_other(redirect))
+}
+
+#[route(POST "./monitor-episode")]
+pub async fn toggle_episode_monitor(
+    cx: &Cx,
+    Form(form): Form<MonitorEpisodeForm>,
+) -> Result<SeeOther> {
+    let _user = require_tv_manager(cx).await?;
+    let id = *tmdb_id(cx)?;
+    let state: &AppState = context(cx);
+    let base = href!(page, tmdb_id: id).resolve(cx);
+    let redirect = format!("{base}?season={}", form.season_number);
+    let monitored = matches!(form.monitored.trim(), "true" | "1" | "on");
+    let code = format!("S{:02}E{:02}", form.season_number, form.episode_number);
+
+    match monitor::toggle_episode_monitoring(
+        state,
+        id,
+        form.season_number,
+        form.episode_number,
+        monitored,
+    )
+    .await
+    {
+        Ok(_) => {
+            let text = if monitored {
+                FlashText::TvEpisodeMonitored { code }
+            } else {
+                FlashText::TvEpisodeUnmonitored { code }
+            };
+            set_flash(cx, FlashMessage::success(text));
+        }
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+        }
+    }
+    Ok(see_other(redirect))
+}
+
+#[route(POST "./search-missing")]
+pub async fn search_missing_tv(cx: &Cx) -> Result<SeeOther> {
+    let _user = require_tv_manager(cx).await?;
+    let id = *tmdb_id(cx)?;
+    let state: &AppState = context(cx);
+    let base = href!(page, tmdb_id: id).resolve(cx);
+
+    let show = match media::find_tv_show_by_tmdb(&state.db, id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?
+    {
+        Some(s) => s,
+        None => {
+            set_flash(cx, FlashMessage::info(FlashText::TvSearchMissingNone));
+            return Ok(see_other(base));
+        }
+    };
+
+    match monitor::search_wanted_episodes_for_show(state, show.id).await {
+        Ok(summary) if summary.episodes_searched > 0 => {
+            set_flash(
+                cx,
+                FlashMessage::success(FlashText::TvSearchMissingDone {
+                    searched: summary.episodes_searched,
+                    grabbed: summary.torrents_grabbed,
+                }),
+            );
+        }
+        Ok(_) => {
+            set_flash(cx, FlashMessage::info(FlashText::TvSearchMissingNone));
+        }
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+        }
+    }
+    Ok(see_other(base))
 }
 
 #[route(POST "./request")]
@@ -947,6 +1358,7 @@ pub async fn request_tv(cx: &Cx, raw: Bytes) -> Result<SeeOther> {
     let mut seasons = Vec::new();
     let mut episodes = Vec::new();
     let mut note: Option<String> = None;
+    let mut active_season: Option<i32> = None;
 
     for pair in body_str.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
@@ -962,6 +1374,10 @@ pub async fn request_tv(cx: &Cx, raw: Bytes) -> Result<SeeOther> {
                 && let (Ok(season), Ok(episode)) = (s_str.parse::<i32>(), e_str.parse::<i32>())
             {
                 episodes.push(EpisodeRef { season, episode });
+            } else if key == "active_season"
+                && let Ok(num) = val.parse::<i32>()
+            {
+                active_season = Some(num);
             } else if key == "note" && !val.trim().is_empty() {
                 note = Some(val.into_owned());
             }
@@ -969,9 +1385,13 @@ pub async fn request_tv(cx: &Cx, raw: Bytes) -> Result<SeeOther> {
     }
 
     let base = href!(page, tmdb_id: id).resolve(cx);
+    let redirect = match active_season {
+        Some(s) if s > 0 => format!("{base}?season={s}"),
+        _ => base.to_string(),
+    };
     if seasons.is_empty() && episodes.is_empty() {
         set_flash(cx, FlashMessage::error(FlashText::TvSelectRequired));
-        return Ok(see_other(base));
+        return Ok(see_other(redirect));
     }
 
     match requests::request_tv_selection(state, &user, id, seasons, episodes, note).await {
@@ -982,7 +1402,7 @@ pub async fn request_tv(cx: &Cx, raw: Bytes) -> Result<SeeOther> {
                 _ => FlashText::TvReqPending,
             };
             set_flash(cx, FlashMessage::success(text));
-            Ok(see_other(base))
+            Ok(see_other(redirect))
         }
         Err(err) => {
             set_flash(
@@ -991,7 +1411,7 @@ pub async fn request_tv(cx: &Cx, raw: Bytes) -> Result<SeeOther> {
                     message: err.to_string(),
                 }),
             );
-            Ok(see_other(base))
+            Ok(see_other(redirect))
         }
     }
 }

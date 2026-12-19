@@ -69,6 +69,7 @@ pub struct TvShow {
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
     pub show_status: Option<String>,
+    pub monitored: bool,
     pub status: String,
     pub created_at: String,
     pub updated_at: String,
@@ -340,7 +341,7 @@ pub async fn upsert_tv_show(pool: &SqlitePool, input: &UpsertTvShow) -> anyhow::
          RETURNING id, tmdb_id, imdb_id, title, original_name, original_language,
                    preferred_languages, prefer_dual_audio, strict_languages,
                    overview, first_air_date, year, poster_path, backdrop_path,
-                   show_status, status, created_at, updated_at",
+                   show_status, monitored, status, created_at, updated_at",
     )
     .bind(input.tmdb_id)
     .bind(&input.imdb_id)
@@ -363,7 +364,7 @@ pub async fn find_tv_show_by_id(pool: &SqlitePool, id: i64) -> anyhow::Result<Op
         "SELECT id, tmdb_id, imdb_id, title, original_name, original_language,
                 preferred_languages, prefer_dual_audio, strict_languages,
                 overview, first_air_date, year, poster_path, backdrop_path,
-                show_status, status, created_at, updated_at
+                show_status, monitored, status, created_at, updated_at
          FROM tv_shows WHERE id = ?",
     )
     .bind(id)
@@ -380,7 +381,7 @@ pub async fn find_tv_show_by_tmdb(
         "SELECT id, tmdb_id, imdb_id, title, original_name, original_language,
                 preferred_languages, prefer_dual_audio, strict_languages,
                 overview, first_air_date, year, poster_path, backdrop_path,
-                show_status, status, created_at, updated_at
+                show_status, monitored, status, created_at, updated_at
          FROM tv_shows WHERE tmdb_id = ?",
     )
     .bind(tmdb_id)
@@ -398,7 +399,7 @@ pub async fn list_tv_shows(
             "SELECT id, tmdb_id, imdb_id, title, original_name, original_language,
                     preferred_languages, prefer_dual_audio, strict_languages,
                     overview, first_air_date, year, poster_path, backdrop_path,
-                    show_status, status, created_at, updated_at
+                    show_status, monitored, status, created_at, updated_at
              FROM tv_shows WHERE status = ? ORDER BY updated_at DESC",
         )
         .bind(status)
@@ -409,7 +410,7 @@ pub async fn list_tv_shows(
             "SELECT id, tmdb_id, imdb_id, title, original_name, original_language,
                     preferred_languages, prefer_dual_audio, strict_languages,
                     overview, first_air_date, year, poster_path, backdrop_path,
-                    show_status, status, created_at, updated_at
+                    show_status, monitored, status, created_at, updated_at
              FROM tv_shows ORDER BY updated_at DESC",
         )
         .fetch_all(pool)
@@ -662,6 +663,153 @@ pub async fn sync_tv_monitoring(
     recompute_tv_show_statuses(pool, tv_show_id).await
 }
 
+pub async fn set_tv_show_monitored(
+    pool: &SqlitePool,
+    tv_show_id: i64,
+    monitored: bool,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE tv_shows
+         SET monitored = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?",
+    )
+    .bind(monitored)
+    .bind(tv_show_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn set_season_monitored(
+    pool: &SqlitePool,
+    tv_show_id: i64,
+    season_number: i32,
+    monitored: bool,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE seasons
+         SET monitored = ?
+         WHERE tv_show_id = ? AND season_number = ?",
+    )
+    .bind(monitored)
+    .bind(tv_show_id)
+    .bind(season_number)
+    .execute(pool)
+    .await?;
+
+    if monitored {
+        sqlx::query(
+            "UPDATE episodes
+             SET monitored = 1,
+                 status = CASE WHEN status = 'unmonitored' THEN 'wanted' ELSE status END
+             WHERE tv_show_id = ? AND season_number = ?",
+        )
+        .bind(tv_show_id)
+        .bind(season_number)
+        .execute(pool)
+        .await?;
+    } else {
+        sqlx::query(
+            "UPDATE episodes
+             SET monitored = 0, status = 'unmonitored'
+             WHERE tv_show_id = ? AND season_number = ?
+               AND status NOT IN ('available', 'downloading')
+               AND file_path IS NULL",
+        )
+        .bind(tv_show_id)
+        .bind(season_number)
+        .execute(pool)
+        .await?;
+    }
+
+    recompute_tv_show_statuses(pool, tv_show_id).await
+}
+
+pub async fn set_episode_monitored(
+    pool: &SqlitePool,
+    tv_show_id: i64,
+    season_number: i32,
+    episode_number: i32,
+    monitored: bool,
+) -> anyhow::Result<()> {
+    if monitored {
+        sqlx::query(
+            "UPDATE episodes
+             SET monitored = 1,
+                 status = CASE WHEN status = 'unmonitored' THEN 'wanted' ELSE status END
+             WHERE tv_show_id = ? AND season_number = ? AND episode_number = ?",
+        )
+        .bind(tv_show_id)
+        .bind(season_number)
+        .bind(episode_number)
+        .execute(pool)
+        .await?;
+    } else {
+        sqlx::query(
+            "UPDATE episodes
+             SET monitored = 0, status = 'unmonitored'
+             WHERE tv_show_id = ? AND season_number = ? AND episode_number = ?
+               AND status NOT IN ('available', 'downloading')
+               AND file_path IS NULL",
+        )
+        .bind(tv_show_id)
+        .bind(season_number)
+        .bind(episode_number)
+        .execute(pool)
+        .await?;
+    }
+
+    recompute_tv_show_statuses(pool, tv_show_id).await
+}
+
+/// Applies explicit season & episode monitoring sets for a TV show while preserving
+/// already-available and currently-downloading episodes.
+pub async fn apply_tv_monitoring(
+    pool: &SqlitePool,
+    tv_show_id: i64,
+    show_monitored: bool,
+    monitored_seasons: &BTreeSet<i32>,
+    monitored_episodes: &BTreeSet<(i32, i32)>,
+) -> anyhow::Result<()> {
+    set_tv_show_monitored(pool, tv_show_id, show_monitored).await?;
+
+    let seasons = list_seasons(pool, tv_show_id).await?;
+    for season in &seasons {
+        let should_monitor = monitored_seasons.contains(&season.season_number);
+        if season.monitored != should_monitor {
+            sqlx::query("UPDATE seasons SET monitored = ? WHERE id = ?")
+                .bind(should_monitor)
+                .bind(season.id)
+                .execute(pool)
+                .await?;
+        }
+    }
+
+    let episodes = list_episodes(pool, tv_show_id).await?;
+    for ep in &episodes {
+        if ep.status == "available" || ep.status == "downloading" || ep.file_path.is_some() {
+            continue;
+        }
+        let should_monitor = monitored_seasons.contains(&ep.season_number)
+            || monitored_episodes.contains(&(ep.season_number, ep.episode_number));
+        if should_monitor {
+            if !ep.monitored || ep.status == "unmonitored" {
+                sqlx::query("UPDATE episodes SET monitored = 1, status = 'wanted' WHERE id = ?")
+                    .bind(ep.id)
+                    .execute(pool)
+                    .await?;
+            }
+        } else if ep.monitored || ep.status == "wanted" {
+            sqlx::query("UPDATE episodes SET monitored = 0, status = 'unmonitored' WHERE id = ?")
+                .bind(ep.id)
+                .execute(pool)
+                .await?;
+        }
+    }
+
+    recompute_tv_show_statuses(pool, tv_show_id).await
+}
+
 /// Reverts any episodes still stuck in `downloading` for a completed TV download (for example,
 /// when a season pack omits a bonus/late episode) unless another active download covers them.
 pub async fn reconcile_downloading_episodes_after_import(
@@ -741,7 +889,7 @@ pub async fn recompute_tv_show_statuses(pool: &SqlitePool, tv_show_id: i64) -> a
             total_monitored_seasons += 1;
             let all_wanted_available = !monitored_eps.is_empty()
                 && monitored_eps.iter().all(|e| e.status == "available")
-                && (!season.monitored || new_season_status == "available");
+                && new_season_status == "available";
             if all_wanted_available {
                 available_monitored_seasons += 1;
             }

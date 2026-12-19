@@ -43,10 +43,11 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     .await
     .map_err(topcoat::Error::from_anyhow)?;
 
-    let show_cards: Vec<(MediaSummary, String)> = shows
+    let show_cards: Vec<(MediaSummary, String, bool)> = shows
         .into_iter()
         .map(|t| {
             let status = t.status.clone();
+            let monitored = t.monitored;
             (
                 MediaSummary {
                     tmdb_id: t.tmdb_id,
@@ -60,6 +61,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     original_language: t.original_language,
                 },
                 status,
+                monitored,
             )
         })
         .collect();
@@ -156,8 +158,18 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     <div
                         class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
                     >
-                        for (item, status) in &show_cards {
-                            media_card(item: item, local_status: Some(status.as_str()))
+                        for (item, status, monitored) in &show_cards {
+                            <div class="relative">
+                                media_card(item: item, local_status: Some(status.as_str()))
+                                if *monitored {
+                                    <span
+                                        class="pointer-events-none absolute left-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-full bg-zinc-950/85 px-2 py-0.5 text-[11px] font-medium text-amber-300 ring-1 ring-amber-400/40 shadow-sm shadow-black/60 backdrop-blur-md"
+                                    >
+                                        <span class="h-1.5 w-1.5 rounded-full bg-amber-400"></span>
+                                        (t!(tv_tracking_badge))
+                                    </span>
+                                }
+                            </div>
                         }
                     </div>
                 }

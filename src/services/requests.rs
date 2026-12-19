@@ -349,6 +349,14 @@ pub async fn reconcile_tv_monitoring(
     pool: &sqlx::SqlitePool,
     tv_show_id: i64,
 ) -> anyhow::Result<()> {
+    // Do not strip monitoring from shows explicitly tracked for ongoing auto-downloads.
+    if media::find_tv_show_by_id(pool, tv_show_id)
+        .await?
+        .is_some_and(|show| show.monitored)
+    {
+        return media::recompute_tv_show_statuses(pool, tv_show_id).await;
+    }
+
     let active_reqs = requests::list_active_for_tv_show(pool, tv_show_id).await?;
     let active_dls = downloads::list_active_for_tv_show(pool, tv_show_id).await?;
 
@@ -418,7 +426,7 @@ pub async fn cancel_request(state: &AppState, user: &User, request_id: i64) -> a
             && downloads::count_active_or_imported_for_tv_show(&state.db, tv_show_id).await? == 0
             && media::find_tv_show_by_id(&state.db, tv_show_id)
                 .await?
-                .is_some_and(|t| t.status != "available" && t.status != "partial")
+                .is_some_and(|t| !t.monitored && t.status != "available" && t.status != "partial")
             && !media::list_episodes(&state.db, tv_show_id)
                 .await?
                 .iter()

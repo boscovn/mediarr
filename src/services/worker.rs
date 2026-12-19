@@ -117,6 +117,12 @@ async fn run_tv_monitor_loop(state: AppState, mut shutdown_rx: watch::Receiver<b
                     warn!(error = %err, "Error during background TV wanted-episode search");
                 }
             }
+            _ = state.monitor_notify.notified() => {
+                debug!("Background TV monitor woken immediately for wanted-episode search");
+                if let Err(err) = monitor::search_wanted_episodes_once(&state).await {
+                    warn!(error = %err, "Error during triggered TV wanted-episode search");
+                }
+            }
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
                     break;

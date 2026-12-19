@@ -4754,3 +4754,611 @@ async fn library_removal_supports_db_only_local_file_cleanup_and_path_confinemen
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn tracked_tv_show_all_missing_and_future_seasons_auto_download_without_request() {
+    let tmdb_server = MockServer::start().await;
+    let prowlarr_server = MockServer::start().await;
+    let qbit_server = MockServer::start().await;
+
+    // Initial TMDB state: only Season 1 (E01 available, E02 aired missing, E03 future)
+    let tv_s1_only = Mock::given(method("GET"))
+        .and(path("/tv/99001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 99001,
+            "name": "Silo",
+            "original_language": "en",
+            "overview": "Underground silo drama.",
+            "first_air_date": "2025-01-10",
+            "status": "Returning Series",
+            "number_of_seasons": 1,
+            "seasons": [
+                { "season_number": 1, "name": "Season 1", "episode_count": 3 }
+            ]
+        })))
+        .mount_as_scoped(&tmdb_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/tv/99001/season/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "season_number": 1,
+            "name": "Season 1",
+            "episodes": [
+                { "season_number": 1, "episode_number": 1, "name": "Freedom Day", "air_date": "2025-01-10" },
+                { "season_number": 1, "episode_number": 2, "name": "Holston's Pick", "air_date": "2025-01-24" },
+                { "season_number": 1, "episode_number": 3, "name": "Machines", "air_date": "2025-02-07" }
+            ]
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .and(query_param("query", "Silo S01E02"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "guid": "silo-s01e02",
+                "title": "Silo.S01E02.1080p.WEB-DL.x265-GRP",
+                "indexer": "TestIdx",
+                "indexerId": 1,
+                "size": 1400000000i64,
+                "seeders": 40,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:1111111111111111111111111111111111111111",
+                "infoHash": "1111111111111111111111111111111111111111"
+            }
+        ])))
+        .mount(&prowlarr_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .and(query_param("query", "Silo S02E01"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "guid": "silo-s02e01",
+                "title": "Silo.S02E01.1080p.WEB-DL.x265-GRP",
+                "indexer": "TestIdx",
+                "indexerId": 1,
+                "size": 1500000000i64,
+                "seeders": 55,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:2222222222222222222222222222222222222222",
+                "infoHash": "2222222222222222222222222222222222222222"
+            }
+        ])))
+        .mount(&prowlarr_server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/add"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&qbit_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.metadata.tmdb.base_url = tmdb_server.uri();
+    cfg.metadata.tmdb.api_key = "test-tmdb".into();
+    cfg.indexers.prowlarr.url = prowlarr_server.uri();
+    cfg.indexers.prowlarr.api_key = "test-prowlarr".into();
+    cfg.downloads.qbittorrent.url = qbit_server.uri();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    // Simulate a scanned library show with S01E01 already on disk and ZERO media_requests
+    let show = media::upsert_tv_show(
+        &pool,
+        &media::UpsertTvShow {
+            tmdb_id: 99001,
+            imdb_id: None,
+            title: "Silo".into(),
+            original_name: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            first_air_date: Some("2025-01-10".into()),
+            year: Some(2025),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: Some("Returning Series".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let s1 = media::upsert_season(
+        &pool,
+        &media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 1,
+            name: "Season 1".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: None,
+            episode_count: 1,
+            monitored: false,
+        },
+    )
+    .await
+    .unwrap();
+    media::upsert_episode(
+        &pool,
+        &media::UpsertEpisode {
+            tv_show_id: show.id,
+            season_id: s1.id,
+            season_number: 1,
+            episode_number: 1,
+            title: "Freedom Day".into(),
+            overview: String::new(),
+            air_date: Some("2025-01-10".into()),
+            still_path: None,
+            monitored: false,
+        },
+    )
+    .await
+    .unwrap();
+    media::mark_episode_available(&pool, show.id, 1, 1, "/tv/Silo/Season 01/S01E01.mkv")
+        .await
+        .unwrap();
+
+    let jan_24 = chrono::NaiveDate::from_ymd_opt(2025, 1, 24).unwrap();
+    let tracked = monitor::track_tv_show_at(&state, 99001, monitor::TrackMode::AllMissing, jan_24)
+        .await
+        .unwrap();
+    assert!(tracked.monitored);
+
+    // Search grabs aired missing S01E02 even though no media_request exists
+    let first_search = monitor::search_wanted_episodes_at(&state, jan_24)
+        .await
+        .unwrap();
+    assert_eq!(first_search.shows_checked, 1);
+    assert_eq!(first_search.episodes_searched, 1);
+    assert_eq!(first_search.torrents_grabbed, 1);
+
+    let eps = media::list_episodes(&pool, show.id).await.unwrap();
+    assert_eq!(eps[0].status, "available");
+    assert_eq!(eps[1].status, "downloading");
+    assert_eq!(eps[2].status, "wanted");
+
+    // User explicitly unmonitors S01E03
+    monitor::toggle_episode_monitoring(&state, 99001, 1, 3, false)
+        .await
+        .unwrap();
+
+    // Now TMDB announces Season 2!
+    drop(tv_s1_only);
+    Mock::given(method("GET"))
+        .and(path("/tv/99001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 99001,
+            "name": "Silo",
+            "original_language": "en",
+            "overview": "Underground silo drama.",
+            "first_air_date": "2025-01-10",
+            "status": "Returning Series",
+            "number_of_seasons": 2,
+            "seasons": [
+                { "season_number": 1, "name": "Season 1", "episode_count": 3 },
+                { "season_number": 2, "name": "Season 2", "episode_count": 2 }
+            ]
+        })))
+        .mount(&tmdb_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tv/99001/season/2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "season_number": 2,
+            "name": "Season 2",
+            "episodes": [
+                { "season_number": 2, "episode_number": 1, "name": "The Engineer", "air_date": "2025-02-14" },
+                { "season_number": 2, "episode_number": 2, "name": "Order", "air_date": "2025-02-21" }
+            ]
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    let feb_14 = chrono::NaiveDate::from_ymd_opt(2025, 2, 14).unwrap();
+    let cycle = monitor::run_tv_monitor_cycle_at(&state, feb_14)
+        .await
+        .unwrap();
+    assert_eq!(cycle.metadata.episodes_discovered, 2);
+    // Only S02E01 is searched & grabbed (S01E03 stayed unmonitored; S02E02 is still future)
+    assert_eq!(cycle.search.episodes_searched, 1);
+    assert_eq!(cycle.search.torrents_grabbed, 1);
+
+    let seasons_after = media::list_seasons(&pool, show.id).await.unwrap();
+    assert!(
+        seasons_after
+            .iter()
+            .any(|s| s.season_number == 2 && s.monitored)
+    );
+    let eps_after = media::list_episodes(&pool, show.id).await.unwrap();
+    let s1e3 = eps_after
+        .iter()
+        .find(|e| e.season_number == 1 && e.episode_number == 3)
+        .unwrap();
+    assert!(!s1e3.monitored);
+    assert_eq!(s1e3.status, "unmonitored");
+    let s2e1 = eps_after
+        .iter()
+        .find(|e| e.season_number == 2 && e.episode_number == 1)
+        .unwrap();
+    assert_eq!(s2e1.status, "downloading");
+    let s2e2 = eps_after
+        .iter()
+        .find(|e| e.season_number == 2 && e.episode_number == 2)
+        .unwrap();
+    assert!(s2e2.monitored);
+    assert_eq!(s2e2.status, "wanted");
+}
+
+#[tokio::test]
+async fn tracked_tv_show_future_only_skips_old_missing_and_discovers_new_episodes() {
+    let tmdb_server = MockServer::start().await;
+    let prowlarr_server = MockServer::start().await;
+    let qbit_server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/tv/99002"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 99002,
+            "name": "Andor",
+            "original_language": "en",
+            "overview": "Rebellion beginnings.",
+            "first_air_date": "2025-01-10",
+            "status": "Returning Series",
+            "number_of_seasons": 1,
+            "seasons": [
+                { "season_number": 1, "name": "Season 1", "episode_count": 2 }
+            ]
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    let s1_initial = Mock::given(method("GET"))
+        .and(path("/tv/99002/season/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "season_number": 1,
+            "name": "Season 1",
+            "episodes": [
+                { "season_number": 1, "episode_number": 1, "name": "Kassa", "air_date": "2025-01-10" },
+                { "season_number": 1, "episode_number": 2, "name": "That Would Be Me", "air_date": "2025-02-01" }
+            ]
+        })))
+        .mount_as_scoped(&tmdb_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .and(query_param("query", "Andor S01E02"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "guid": "andor-s01e02",
+                "title": "Andor.S01E02.1080p.WEB-DL.x265-GRP",
+                "indexer": "TestIdx",
+                "indexerId": 1,
+                "size": 1500000000i64,
+                "seeders": 30,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:3333333333333333333333333333333333333333",
+                "infoHash": "3333333333333333333333333333333333333333"
+            }
+        ])))
+        .mount(&prowlarr_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .and(query_param("query", "Andor S01E03"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "guid": "andor-s01e03",
+                "title": "Andor.S01E03.1080p.WEB-DL.x265-GRP",
+                "indexer": "TestIdx",
+                "indexerId": 1,
+                "size": 1550000000i64,
+                "seeders": 35,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:4444444444444444444444444444444444444444",
+                "infoHash": "4444444444444444444444444444444444444444"
+            }
+        ])))
+        .mount(&prowlarr_server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/add"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&qbit_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.metadata.tmdb.base_url = tmdb_server.uri();
+    cfg.metadata.tmdb.api_key = "test-tmdb".into();
+    cfg.indexers.prowlarr.url = prowlarr_server.uri();
+    cfg.indexers.prowlarr.api_key = "test-prowlarr".into();
+    cfg.downloads.qbittorrent.url = qbit_server.uri();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    let jan_24 = chrono::NaiveDate::from_ymd_opt(2025, 1, 24).unwrap();
+    let show = monitor::track_tv_show_at(&state, 99002, monitor::TrackMode::FutureOnly, jan_24)
+        .await
+        .unwrap();
+    assert!(show.monitored);
+
+    let eps = media::list_episodes(&pool, show.id).await.unwrap();
+    assert!(!eps[0].monitored);
+    assert_eq!(eps[0].status, "unmonitored");
+    assert!(eps[1].monitored);
+    assert_eq!(eps[1].status, "wanted");
+
+    // Nothing grabbed on Jan 24 (E01 is unmonitored, E02 is future)
+    let jan_search = monitor::search_wanted_episodes_at(&state, jan_24)
+        .await
+        .unwrap();
+    assert_eq!(jan_search.torrents_grabbed, 0);
+
+    // TMDB adds a newly announced E03 to Season 1
+    drop(s1_initial);
+    Mock::given(method("GET"))
+        .and(path("/tv/99002/season/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "season_number": 1,
+            "name": "Season 1",
+            "episodes": [
+                { "season_number": 1, "episode_number": 1, "name": "Kassa", "air_date": "2025-01-10" },
+                { "season_number": 1, "episode_number": 2, "name": "That Would Be Me", "air_date": "2025-02-01" },
+                { "season_number": 1, "episode_number": 3, "name": "Reckoning", "air_date": "2025-02-01" }
+            ]
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    let feb_01 = chrono::NaiveDate::from_ymd_opt(2025, 2, 1).unwrap();
+    let cycle = monitor::run_tv_monitor_cycle_at(&state, feb_01)
+        .await
+        .unwrap();
+    assert_eq!(cycle.metadata.episodes_discovered, 1);
+    assert_eq!(cycle.search.episodes_searched, 2);
+    assert_eq!(cycle.search.torrents_grabbed, 2);
+
+    let eps_after = media::list_episodes(&pool, show.id).await.unwrap();
+    assert!(!eps_after[0].monitored);
+    assert_eq!(eps_after[0].status, "unmonitored");
+    assert_eq!(eps_after[1].status, "downloading");
+    assert_eq!(eps_after[2].status, "downloading");
+
+    // Untracking turns off show-level monitoring
+    let untracked = monitor::untrack_tv_show(&state, 99002)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!untracked.monitored);
+}
+
+#[tokio::test]
+async fn track_future_only_preserves_approved_requests_and_partial_show_status() {
+    let tmdb_server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/tv/99003"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 99003,
+            "name": "Smiling Test",
+            "original_language": "en",
+            "overview": "Test show.",
+            "first_air_date": "2025-01-01",
+            "status": "Returning Series",
+            "number_of_seasons": 1,
+            "seasons": [
+                { "season_number": 1, "name": "Season 1", "episode_count": 4 }
+            ]
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/tv/99003/season/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "season_number": 1,
+            "name": "Season 1",
+            "episodes": [
+                { "season_number": 1, "episode_number": 1, "name": "Ep 1", "air_date": "2025-01-01" },
+                { "season_number": 1, "episode_number": 2, "name": "Ep 2", "air_date": "2025-01-08" },
+                { "season_number": 1, "episode_number": 3, "name": "Ep 3", "air_date": "2025-01-15" },
+                { "season_number": 1, "episode_number": 4, "name": "Ep 4", "air_date": "2025-02-15" }
+            ]
+        })))
+        .mount(&tmdb_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.metadata.tmdb.base_url = tmdb_server.uri();
+    cfg.metadata.tmdb.api_key = "test-tmdb".into();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.downloads.qbittorrent.url = String::new();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    let user = users::create_user(&pool, "u@test.local", "user1", "hash", "user", false, false)
+        .await
+        .unwrap();
+
+    let show = media::upsert_tv_show(
+        &pool,
+        &media::UpsertTvShow {
+            tmdb_id: 99003,
+            imdb_id: None,
+            title: "Smiling Test".into(),
+            original_name: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            first_air_date: Some("2025-01-01".into()),
+            year: Some(2025),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: Some("Returning Series".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let s1 = media::upsert_season(
+        &pool,
+        &media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 1,
+            name: "Season 1".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: None,
+            episode_count: 4,
+            monitored: false,
+        },
+    )
+    .await
+    .unwrap();
+    media::upsert_episode(
+        &pool,
+        &media::UpsertEpisode {
+            tv_show_id: show.id,
+            season_id: s1.id,
+            season_number: 1,
+            episode_number: 1,
+            title: "Ep 1".into(),
+            overview: String::new(),
+            air_date: Some("2025-01-01".into()),
+            still_path: None,
+            monitored: false,
+        },
+    )
+    .await
+    .unwrap();
+    media::mark_episode_available(&pool, show.id, 1, 1, "/tv/Smiling/S01E01.mkv")
+        .await
+        .unwrap();
+
+    // Approved single-episode request for S01E02
+    db_requests::create_request_with_episodes(
+        &pool,
+        user.id,
+        "tv",
+        99003,
+        None,
+        Some(show.id),
+        None,
+        Some(&[EpisodeRef {
+            season: 1,
+            episode: 2,
+        }]),
+        "approved",
+        None,
+    )
+    .await
+    .unwrap();
+
+    let jan_24 = chrono::NaiveDate::from_ymd_opt(2025, 1, 24).unwrap();
+    let tracked = monitor::track_tv_show_at(&state, 99003, monitor::TrackMode::FutureOnly, jan_24)
+        .await
+        .unwrap();
+
+    assert!(tracked.monitored);
+    assert_eq!(tracked.status, "partial");
+
+    let eps = media::list_episodes(&pool, show.id).await.unwrap();
+    assert_eq!(eps[0].status, "available");
+    // Approved S01E02 must remain monitored & wanted!
+    assert!(eps[1].monitored);
+    assert_eq!(eps[1].status, "wanted");
+    // Unrequested past S01E03 stays unmonitored
+    assert!(!eps[2].monitored);
+    assert_eq!(eps[2].status, "unmonitored");
+    // Future S01E04 is monitored & wanted
+    assert!(eps[3].monitored);
+    assert_eq!(eps[3].status, "wanted");
+}
+
+#[tokio::test]
+async fn tv_monitor_circuit_breaker_aborts_after_consecutive_prowlarr_errors() {
+    let prowlarr_server = MockServer::start().await;
+    let qbit_server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("indexer error"))
+        .expect(3)
+        .mount(&prowlarr_server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.indexers.prowlarr.url = prowlarr_server.uri();
+    cfg.indexers.prowlarr.api_key = "test-prowlarr".into();
+    cfg.downloads.qbittorrent.url = qbit_server.uri();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    let show = media::upsert_tv_show(
+        &pool,
+        &media::UpsertTvShow {
+            tmdb_id: 99004,
+            imdb_id: None,
+            title: "Timeout Show".into(),
+            original_name: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            first_air_date: Some("2025-01-01".into()),
+            year: Some(2025),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: Some("Returning Series".into()),
+        },
+    )
+    .await
+    .unwrap();
+    media::set_tv_show_monitored(&pool, show.id, true)
+        .await
+        .unwrap();
+    let s1 = media::upsert_season(
+        &pool,
+        &media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 1,
+            name: "Season 1".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: None,
+            episode_count: 5,
+            monitored: false,
+        },
+    )
+    .await
+    .unwrap();
+    for ep_num in 1..=5 {
+        media::upsert_episode(
+            &pool,
+            &media::UpsertEpisode {
+                tv_show_id: show.id,
+                season_id: s1.id,
+                season_number: 1,
+                episode_number: ep_num,
+                title: format!("Ep {ep_num}"),
+                overview: String::new(),
+                air_date: Some("2025-01-01".into()),
+                still_path: None,
+                monitored: true,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let jan_24 = chrono::NaiveDate::from_ymd_opt(2025, 1, 24).unwrap();
+    let summary = monitor::search_wanted_episodes_at(&state, jan_24)
+        .await
+        .unwrap();
+    assert_eq!(summary.episodes_searched, 3);
+    assert_eq!(summary.torrents_grabbed, 0);
+}

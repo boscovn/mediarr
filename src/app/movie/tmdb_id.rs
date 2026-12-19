@@ -350,7 +350,12 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                     </div>
 
                                     <div class="flex flex-wrap items-center gap-2.5 pt-1">
-                                        if current_status.as_deref() != Some("available") {
+                                        if !matches!(
+                                                current_status.as_deref(),
+                                                Some("available" | "downloading"),
+                                            )
+                                            && (user.is_admin()
+                                                    || current_status.as_deref() != Some("requested")) {
                                             <form
                                                 method="POST"
                                                 action=(href!(request_movie, tmdb_id: id))

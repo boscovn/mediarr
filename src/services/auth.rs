@@ -239,6 +239,14 @@ pub async fn require_admin(cx: &Cx) -> topcoat::Result<User> {
     Ok(user)
 }
 
+pub async fn require_tv_manager(cx: &Cx) -> topcoat::Result<User> {
+    let user = require_user(cx).await?;
+    if !user.can_auto_approve_tv() {
+        return Err(topcoat::router::error::forbidden().into());
+    }
+    Ok(user)
+}
+
 fn system_time_to_utc(st: SystemTime) -> DateTime<Utc> {
     DateTime::<Utc>::from(st)
 }
