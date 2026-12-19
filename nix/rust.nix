@@ -31,6 +31,7 @@
       '';
 
       cargoToml = builtins.fromTOML (builtins.readFile ../Cargo.toml);
+      version = cargoToml.workspace.package.version;
 
       src = lib.fileset.toSource {
         root = ../.;
@@ -50,9 +51,8 @@
       };
 
       commonArgs = {
-        inherit src;
+        inherit src version;
         pname = cargoToml.package.name;
-        version = cargoToml.package.version;
         strictDeps = true;
 
         nativeBuildInputs = [
@@ -129,6 +129,7 @@
       _module.args.mediarrNix = {
         inherit
           cargoToml
+          version
           iconifyCache
           rustToolchain
           rustToolchainStatic

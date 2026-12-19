@@ -9,7 +9,7 @@
       ...
     }:
     let
-      version = mediarrNix.cargoToml.package.version;
+      version = mediarrNix.version;
       target = mediarrNix.muslTarget;
 
       docsSrc = lib.fileset.toSource {

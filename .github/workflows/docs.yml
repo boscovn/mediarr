@@ -25,6 +25,8 @@ jobs:
         uses: actions/configure-pages@v6
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
+        with:
+          use-flakehub: false
       - name: Build versioned mdBook
         env:
           OUT_DIR: book-out

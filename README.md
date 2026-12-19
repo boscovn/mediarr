@@ -48,7 +48,7 @@ devenv-up                            # local qBittorrent on :8080 (admin / admin
 dev                                  # Topcoat dev server with hot reload on :3000
 ```
 
-Common commands inside `nix develop --impure`: `dev`, `check`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `treefmt` (or `nix fmt`), `bundle-release`, `test-release`, `tack update`.
+Common commands inside `nix develop --impure`: `dev`, `check`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `treefmt` (or `nix fmt`), `bundle-release`, `test-release`, `release` (dry-run version bump via `cargo-release`; pass `--execute [--no-push]` to bump `Cargo.toml`, `Cargo.lock`, and docs, commit, tag `vX.Y.Z`, and push), `tack update`.
 
 Pure Nix outputs: `nix flake check --accept-flake-config` (runs `mediarr`, `clippy`, `nextest`, `treefmt`, `deny-offline`, `docs`, `shellcheck`), `nix build .#mediarr-static`, `nix build .#release-tarball`, `nix build .#docker-image`, `nix build .#docs`.
 

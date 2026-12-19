@@ -27,6 +27,7 @@
             mdbook
             cargo-nextest
             cargo-deny
+            cargo-release
             shellcheck
             skopeo
             tack
@@ -173,6 +174,28 @@
             skopeo inspect docker-archive:./result-docker
             echo "Release artifacts ready: ./result-tarball and ./result-docker"
           '';
+
+          release.exec = ''
+            set -euo pipefail
+            if [ $# -eq 0 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+              cat <<'EOF'
+            Usage: release <level|version> [cargo-release flags...]
+
+            Preview (dry-run by default):
+              release release        # promote pre-release (0.1.4-rc.1 -> 0.1.4)
+              release patch          # bump patch (0.1.4 -> 0.1.5)
+              release minor          # bump minor (0.1.4 -> 0.2.0)
+              release rc             # bump/start pre-release (0.1.4-rc.1 -> 0.1.4-rc.2)
+              release 0.2.0          # set an explicit version
+
+            Execute (bumps Cargo.toml, Cargo.lock, docs/, commits, tags vX.Y.Z, and pushes):
+              release release --execute
+              release release --execute --no-push   # commit and tag locally without pushing
+            EOF
+              exit 0
+            fi
+            exec cargo release "$@"
+          '';
         };
 
         enterShell = ''
@@ -182,7 +205,7 @@
           fi
           echo "Mediarr dev shell ready ($(rustc --version), topcoat ${pkgs.topcoat-cli.version}, tailwindcss ${pkgs.tailwindcss_4.version}, tack ${pkgs.tack.version})"
           echo "Services: devenv-up (starts qBittorrent on :8080)"
-          echo "Commands: dev | check | bootstrap-dev | docs-serve | db-reset | bundle-release | test-release | treefmt | tack"
+          echo "Commands: dev | check | bootstrap-dev | docs-serve | db-reset | bundle-release | test-release | release | treefmt | tack"
         '';
       };
     };

@@ -13,6 +13,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
+        with:
+          use-flakehub: false
       - uses: cachix/cachix-action@v16
         with:
           name: mediarr
@@ -35,5 +37,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
+        with:
+          use-flakehub: false
       - name: Check RustSec advisories
         run: nix develop .#ci --accept-flake-config --command cargo deny check advisories

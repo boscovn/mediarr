@@ -1,0 +1,29 @@
+# Configuration for `cargo-release` (invoked via `release` or `cargo release`).
+# Runs in dry-run mode by default; pass `--execute` to apply, commit, tag, and push
+# (or `--execute --no-push` to keep the commit and tag local).
+
+publish = false
+verify = false
+push = true
+consolidate-commits = true
+shared-version = true
+allow-branch = ["main"]
+
+tag-prefix = ""
+tag-name = "v{{version}}"
+tag-message = "Release v{{version}}"
+pre-release-commit-message = "chore(release): v{{version}}"
+
+[[pre-release-replacements]]
+file = "docs/src/installation/binary.md"
+search = 'VERSION="v[^"]+"'
+replace = 'VERSION="{{tag_name}}"'
+exactly = 1
+prerelease = true
+
+[[pre-release-replacements]]
+file = "docs/src/operations/maintenance.md"
+search = '\{"status":"ok","version":"[^"]+","database":"ok"\}'
+replace = '{"status":"ok","version":"{{version}}","database":"ok"}'
+exactly = 1
+prerelease = true

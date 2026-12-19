@@ -9,7 +9,7 @@
     }:
     let
       pkg = config.packages.mediarr-static;
-      version = mediarrNix.cargoToml.package.version;
+      version = mediarrNix.version;
 
       appLayout = pkgs.runCommand "mediarr-container-layout" { } ''
         mkdir -p "$out/app" "$out/etc"

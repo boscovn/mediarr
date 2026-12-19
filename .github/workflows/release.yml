@@ -13,8 +13,35 @@ permissions:
   contents: write
   packages: write
 jobs:
+  verify-version:
+    name: Verify Tag Matches Cargo.toml & Docs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check release tag matches Cargo.toml and docs
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          CARGO_VERSION="$(python3 -c 'import tomllib; data = tomllib.load(open("Cargo.toml", "rb")); print(data.get("workspace", {}).get("package", {}).get("version") or data["package"]["version"])')"
+          EXPECTED_TAG="v${CARGO_VERSION}"
+          echo "Release tag:      ${TAG}"
+          echo "Cargo.toml value: ${CARGO_VERSION} (expected tag: ${EXPECTED_TAG})"
+          if [ "${TAG}" != "${EXPECTED_TAG}" ]; then
+            echo "::error::Release tag '${TAG}' does not match Cargo.toml version '${CARGO_VERSION}' (expected '${EXPECTED_TAG}'). Bump with 'release <version> --execute' before tagging."
+            exit 1
+          fi
+          if ! grep -Fq "VERSION=\"${EXPECTED_TAG}\"" docs/src/installation/binary.md; then
+            echo "::error::docs/src/installation/binary.md does not reference VERSION=\"${EXPECTED_TAG}\"."
+            exit 1
+          fi
+          if ! grep -Fq "\"version\":\"${CARGO_VERSION}\"" docs/src/operations/maintenance.md; then
+            echo "::error::docs/src/operations/maintenance.md does not reference version \"${CARGO_VERSION}\"."
+            exit 1
+          fi
   build:
     name: Build (${{ matrix.target }})
+    needs: [verify-version]
     strategy:
       fail-fast: false
       matrix:
@@ -30,6 +57,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
+        with:
+          use-flakehub: false
       - uses: cachix/cachix-action@v16
         with:
           name: mediarr
@@ -111,6 +140,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
+        with:
+          use-flakehub: false
       - name: Create and push multi-arch OCI manifest
         env:
           GHCR_USER: ${{ github.actor }}

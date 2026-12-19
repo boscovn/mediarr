@@ -25,6 +25,7 @@ nix develop --impure --command bootstrap-dev    # initialize config.toml and dat
 nix develop --impure --command docs-serve       # live mdBook docs preview on :3001
 nix develop --impure --command db-reset         # wipe local data/mediarr.db* for clean-slate testing
 nix develop --impure --command bundle-release   # release binary + topcoat asset bundle --release
+nix develop --impure --command release patch    # dry-run version bump via cargo-release (--execute [--no-push] to commit, tag vX.Y.Z & push)
 nix run --impure .#devenv-up                    # start local qBittorrent (:8080) (or `devenv-up` inside `nix develop --impure`)
 tack update                                     # update all pinned Nix / iconify / topcoat inputs in .tack/
 ```

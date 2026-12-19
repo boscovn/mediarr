@@ -1,11 +1,16 @@
 [workspace]
 members = [".", "tools/bundle-assets"]
 
-[package]
-name = "mediarr"
+[workspace.package]
 version = "0.1.4-rc.1"
 edition = "2024"
+
+[package]
+name = "mediarr"
+version.workspace = true
+edition.workspace = true
 rust-version = "1.99"
+publish = false
 license = "MIT"
 description = "Self-hosted media manager and request portal built with Rust and Tokio Topcoat"
 repository = "https://github.com/boscovn/mediarr"

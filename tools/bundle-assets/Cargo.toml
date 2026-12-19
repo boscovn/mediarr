@@ -1,8 +1,11 @@
 [package]
 name = "bundle-assets"
-version = "0.1.4-rc.1"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 publish = false
+
+[package.metadata.release]
+release = false
 
 [dependencies]
 topcoat-asset = { version = "0.12", features = ["bundler"] }
