@@ -1,7 +1,6 @@
 { inputs, ... }:
 {
   imports = [
-    inputs.devenv.flakeModule
     inputs.treefmt-nix.flakeModule
     ./rust.nix
     ./packages.nix

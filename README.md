@@ -44,7 +44,7 @@ Mediarr uses Nix Flakes + [`tack`](https://github.com/manic-systems/tack) + [`de
 ```bash
 nix develop --impure
 cp config.example.toml config.toml   # add your TMDB & Prowlarr keys
-devenv-up                            # local qBittorrent on :8080 (admin / adminadmin)
+devenv up                            # local qBittorrent on :8080 (admin / adminadmin)
 dev                                  # Topcoat dev server with hot reload on :3000
 ```
 

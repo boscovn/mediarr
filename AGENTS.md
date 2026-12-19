@@ -10,7 +10,7 @@ Mediarr is a self-hosted, single-binary Rust alternative to MediaManager + Jelly
 5. **Pure SSR + lightweight reactivity**: Render HTML on the server with Topcoat `#[page]` / `#[layout]` / `#[component]` / `#[shard]`. No SPA frameworks or client Wasm bundles.
 
 ## Environment & Commands (NixOS + Flakes + `tack` + `devenv`)
-Rust, `cargo`, `tailwindcss_4`, `sqlite`, `pkg-config`, and `tack` are provisioned by `flake.nix` (`nix/devshell.nix`) via `devenv.flakeModule`, **not** globally on PATH. Always execute Cargo commands inside the Nix dev shell:
+Rust, `cargo`, `tailwindcss_4`, `sqlite`, `pkg-config`, and `tack` are provisioned by `flake.nix` (`nix/devshell.nix`) via `devenv.lib.mkShell`, **not** globally on PATH. Always execute Cargo commands inside the Nix dev shell:
 
 ```bash
 nix flake check --accept-flake-config           # pure Nix CI: mediarr + clippy + nextest + treefmt + deny-offline + docs + shellcheck
@@ -26,7 +26,7 @@ nix develop --impure --command docs-serve       # live mdBook docs preview on :3
 nix develop --impure --command db-reset         # wipe local data/mediarr.db* for clean-slate testing
 nix develop --impure --command bundle-release   # release binary + topcoat asset bundle --release
 nix develop --impure --command release patch    # dry-run version bump via cargo-release (--execute [--no-push] to commit, tag vX.Y.Z & push)
-nix run --impure .#devenv-up                    # start local qBittorrent (:8080) (or `devenv-up` inside `nix develop --impure`)
+nix develop --impure --command devenv up        # start local qBittorrent (:8080) (or `devenv up` inside `nix develop --impure`)
 tack update                                     # update all pinned Nix / iconify / topcoat inputs in .tack/
 ```
 
@@ -36,7 +36,7 @@ tack update                                     # update all pinned Nix / iconif
 ## Repository Map
 - `flake.nix`, `.tack/` — Minimal recomposable Nix flake entry (`nixConfig` binary caches + `tack` pin resolver)
 - `nix/` — Modular `flake-parts` definitions (`default.nix`, `rust.nix`, `packages.nix`, `docker.nix`, `checks.nix`, `nixos.nix`, `nixos-module.nix`, `treefmt.nix`, `devshell.nix`)
-- `config.example.toml` — Documented configuration template (pre-wired for `devenv-up` dev defaults)
+- `config.example.toml` — Documented configuration template (pre-wired for `devenv up` dev defaults)
 - `migrations/` — Embedded SQLite migrations (`0001_initial.sql`, `0002_oidc.sql`, `0003_episode_requests.sql`). **Never edit applied migrations; always add a new numbered file.**
 - `src/config.rs` — Typed TOML config loader & startup validator
 - `src/state.rs` — Shared `AppState` (`Config`, `SqlitePool`, `TmdbClient`, `ProwlarrClient`, `QbittorrentClient`, `OidcClient`, `worker_notify`)

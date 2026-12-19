@@ -31,5 +31,5 @@ if [ "$qbit_login" = "204" ] || [ "$qbit_login" = "200" ]; then
   qbit_ver="$(curl -s -b "$cookie_jar" http://127.0.0.1:8080/api/v2/app/version || true)"
   echo "[ok] qBittorrent (:8080) -> ${qbit_ver} (login HTTP ${qbit_login})"
 else
-  echo "[down] qBittorrent (:8080) -> login HTTP ${qbit_login} (start with: nix run --impure .#devenv-up)"
+  echo "[down] qBittorrent (:8080) -> login HTTP ${qbit_login} (start with: nix develop --impure --command devenv up)"
 fi
