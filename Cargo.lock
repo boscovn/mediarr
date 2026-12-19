@@ -248,7 +248,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "bundle-assets"
-version = "0.1.4-rc.1"
+version = "0.1.4-rc.2"
 dependencies = [
  "topcoat-asset",
 ]
@@ -1576,7 +1576,7 @@ dependencies = [
 
 [[package]]
 name = "mediarr"
-version = "0.1.4-rc.1"
+version = "0.1.4-rc.2"
 dependencies = [
  "anyhow",
  "argon2",

@@ -5,7 +5,7 @@ Pre-built static Linux (`musl`) tarballs (`x86_64-unknown-linux-musl` and `aarch
 ## Installing from a Release Tarball
 
 ```bash
-VERSION="v0.1.4-rc.1"
+VERSION="v0.1.4-rc.2"
 ARCH="x86_64-unknown-linux-musl" # or aarch64-unknown-linux-musl
 
 curl -fsSLO "https://github.com/boscovn/mediarr/releases/download/${VERSION}/mediarr-${VERSION}-${ARCH}.tar.gz"
