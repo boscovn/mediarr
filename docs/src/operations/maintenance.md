@@ -21,7 +21,7 @@ OPTIONS:
 Mediarr exposes an unauthenticated `GET /healthz` endpoint that verifies SQLite connectivity:
 
 ```json
-{"status":"ok","version":"0.1.4","database":"ok"}
+{"status":"ok","version":"0.1.5-rc.1","database":"ok"}
 ```
 
 It returns `200 OK` when healthy and `503 Service Unavailable` if the database check fails.
