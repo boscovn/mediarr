@@ -5,6 +5,7 @@ use regex::Regex;
 use serde::Serialize;
 
 use crate::config::{IndexersConfig, ScoringRule};
+use crate::db::blocklist::BlocklistSet;
 use crate::integrations::prowlarr::ProwlarrRelease;
 use crate::services::languages::{
     DetectedAudio, LanguagePreference, detect_release_audio, score_release_language,
@@ -39,11 +40,36 @@ pub struct ParsedReleaseMeta {
     pub audio: DetectedAudio,
 }
 
+impl ParsedReleaseMeta {
+    pub fn quality_label(&self) -> Option<String> {
+        let mut parts: Vec<&str> = Vec::new();
+        if let Some(ref res) = self.resolution {
+            parts.push(res.as_str());
+        }
+        if let Some(ref src) = self.source {
+            parts.push(src.as_str());
+        }
+        if let Some(ref codec) = self.codec {
+            parts.push(codec.as_str());
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" · "))
+        }
+    }
+}
+
+pub fn parse_quality_label(title: &str) -> Option<String> {
+    parse_release_title(title).quality_label()
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ReleaseScoringContext<'a> {
     pub accepted_titles: Vec<&'a str>,
     pub original_language: Option<&'a str>,
     pub language_preference: Option<&'a LanguagePreference>,
+    pub blocklist: Option<&'a BlocklistSet>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,6 +79,7 @@ pub struct ScoredRelease {
     pub score: i32,
     pub matched_rules: Vec<String>,
     pub rejected: bool,
+    pub blocklisted: bool,
 }
 
 pub fn parse_release_title(title: &str) -> ParsedReleaseMeta {
@@ -210,6 +237,7 @@ pub fn score_releases_for_target_with_title(
         accepted_titles: expected_title.into_iter().collect(),
         original_language: None,
         language_preference: None,
+        blocklist: None,
     };
     score_releases_with_context(releases, config, target, &ctx)
 }
@@ -349,6 +377,14 @@ fn score_one(
         }
     }
 
+    let blocklisted = ctx
+        .blocklist
+        .is_some_and(|bl| bl.matches(release.info_hash.as_deref(), &release.title));
+    if blocklisted {
+        score -= 50_000;
+        matched_rules.push("-50000 blocklisted".to_string());
+    }
+
     // Herd-instinct seeder bonus (log2-scaled so healthy swarms win ties)
     let seeders = release.seeder_count();
     if seeders > 0 {
@@ -356,7 +392,8 @@ fn score_one(
         score += seeder_bonus.min(120);
     }
 
-    let rejected = seeders < config.prowlarr.min_seeders || score <= -5000 || language_rejected;
+    let rejected =
+        blocklisted || seeders < config.prowlarr.min_seeders || score <= -5000 || language_rejected;
 
     ScoredRelease {
         release,
@@ -364,6 +401,7 @@ fn score_one(
         score,
         matched_rules,
         rejected,
+        blocklisted,
     }
 }
 
@@ -499,5 +537,26 @@ pub fn format_bytes(bytes: i64) -> String {
         format!("{:.0} KB", b / KB)
     } else {
         format!("{bytes} B")
+    }
+}
+
+pub fn format_speed(bytes_per_sec: i64) -> String {
+    format!("{}/s", format_bytes(bytes_per_sec.max(0)))
+}
+
+pub fn format_eta(seconds: i64) -> Option<String> {
+    if !(0..8_640_000).contains(&seconds) {
+        return None;
+    }
+    if seconds < 60 {
+        Some(format!("{seconds}s"))
+    } else if seconds < 3600 {
+        let m = seconds / 60;
+        let s = seconds % 60;
+        Some(format!("{m}m {s:02}s"))
+    } else {
+        let h = seconds / 3600;
+        let m = (seconds % 3600) / 60;
+        Some(format!("{h}h {m:02}m"))
     }
 }

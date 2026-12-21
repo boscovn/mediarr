@@ -95,6 +95,7 @@ async fn ssr_auth_flow_and_rbac_guards_work_end_to_end() {
         "/tv",
         "/requests",
         "/library",
+        "/calendar",
         "/activity",
         "/admin/users",
         "/admin/status",
@@ -116,8 +117,20 @@ async fn ssr_auth_flow_and_rbac_guards_work_end_to_end() {
             "expected inline favicon on {path}"
         );
         assert!(
+            body.contains("id=\"global-search-trigger\""),
+            "expected floating search trigger on {path}"
+        );
+        assert!(
+            body.contains("id=\"global-search-dialog\""),
+            "expected floating search dialog on {path}"
+        );
+        assert!(
             body.contains("id=\"global-search\""),
             "expected named search input on {path}"
+        );
+        assert!(
+            body.contains("id=\"global-search-sync\""),
+            "expected debounced search sync input on {path}"
         );
         assert!(
             body.contains("href=\"/library\""),
@@ -2168,6 +2181,214 @@ async fn qa_regressions_pending_badge_movie_downloading_guard_and_activity_cance
         .await
         .unwrap();
     assert_eq!(rm_resp.status(), StatusCode::SEE_OTHER);
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn discover_tabs_calendar_library_filters_and_detail_features_work_end_to_end() {
+    let tmdb_srv = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/movie/popular"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{
+                "id": 5001,
+                "title": "Popular Star",
+                "overview": "A hit film",
+                "release_date": "2025-02-01",
+                "vote_average": 8.5
+            }]
+        })))
+        .mount(&tmdb_srv)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tv/popular"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{
+                "id": 6001,
+                "name": "Popular Series",
+                "overview": "A hit show",
+                "first_air_date": "2025-01-10",
+                "vote_average": 8.1
+            }]
+        })))
+        .mount(&tmdb_srv)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/movie/5001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 5001,
+            "title": "Popular Star",
+            "overview": "A hit film",
+            "release_date": "2025-02-01",
+            "runtime": 110,
+            "vote_average": 8.5,
+            "original_language": "en",
+            "genres": [],
+            "external_ids": { "imdb_id": "tt5001" }
+        })))
+        .mount(&tmdb_srv)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/movie/5001/recommendations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{
+                "id": 5002,
+                "title": "Recommended Sequel",
+                "overview": "Related movie",
+                "release_date": "2025-03-10",
+                "vote_average": 7.9
+            }]
+        })))
+        .mount(&tmdb_srv)
+        .await;
+
+    let raw_toml = format!(
+        r#"
+{}
+[indexers.quality_profiles.cinema-4k]
+preferred_resolutions = ["2160p", "1080p"]
+"#,
+        include_str!("../config.example.toml")
+    );
+    let mut cfg = Config::parse_str(&raw_toml).unwrap();
+    cfg.auth.secure_cookies = false;
+    cfg.metadata.tmdb.api_key = "tmdb-key".into();
+    cfg.metadata.tmdb.base_url = tmdb_srv.uri();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.downloads.qbittorrent.url = String::new();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let today_str = chrono::Utc::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string();
+    let movie = mediarr::db::media::upsert_movie(
+        &pool,
+        &mediarr::db::media::UpsertMovie {
+            tmdb_id: 5001,
+            imdb_id: Some("tt5001".into()),
+            title: "Popular Star".into(),
+            original_title: None,
+            original_language: Some("en".into()),
+            overview: "A hit film".into(),
+            release_date: Some(today_str.clone()),
+            year: Some(2025),
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: Some(110),
+        },
+    )
+    .await
+    .unwrap();
+    mediarr::db::media::update_movie_quality(
+        &pool,
+        movie.id,
+        Some("2160p · WEB-DL · HEVC"),
+        Some(340),
+    )
+    .await
+    .unwrap();
+
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+    let router = app::build_router(state, None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server_handle = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::builder()
+        .cookie_provider(Arc::new(Jar::default()))
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+    assert_eq!(
+        client
+            .post(format!("{base}/register"))
+            .header("Origin", &base)
+            .form(&[
+                ("email", "admin@feat.test"),
+                ("username", "featadmin"),
+                ("password", "supersecret99"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+
+    // 1. Discover Popular tab
+    let disc_html = client
+        .get(format!("{base}/?tab=popular"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(disc_html.contains("Popular Star"));
+    assert!(disc_html.contains("Popular Series"));
+
+    // 2. Calendar renders today's movie
+    let cal_html = client
+        .get(format!("{base}/calendar"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(cal_html.contains("Popular Star"));
+    assert!(cal_html.contains(&today_str));
+
+    // 3. Movie filter & sort query params work
+    let filtered = client
+        .get(format!("{base}/movie?q=Popular&sort=title"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(filtered.contains("Popular Star"));
+
+    let no_match = client
+        .get(format!("{base}/movie?q=NonexistentTitle"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!no_match.contains("Popular Star"));
+
+    // 4. Detail page shows quality badge, quality profile selector, monitor button, and recommendations
+    let detail_html = client
+        .get(format!("{base}/movie/5001"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(detail_html.contains("2160p · WEB-DL · HEVC"));
+    assert!(detail_html.contains("cinema-4k"));
+    assert!(detail_html.contains("Recommended Sequel"));
+    assert!(detail_html.contains("/movie/5001/monitor"));
+
+    // 5. Activity live region renders cleanly
+    let act_html = client
+        .get(format!("{base}/activity"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(act_html.contains("id=\"activity-live-region\""));
 
     server_handle.abort();
 }

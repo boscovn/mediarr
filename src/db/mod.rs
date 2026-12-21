@@ -1,3 +1,4 @@
+pub mod blocklist;
 pub mod downloads;
 pub mod media;
 pub mod requests;

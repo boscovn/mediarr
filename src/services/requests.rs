@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use anyhow::{Context, bail};
 use tracing::{info, warn};
 
+use crate::db::blocklist::{self, BlocklistSet, NewBlocklistEntry};
 use crate::db::downloads::{self, Download, NewDownload};
 use crate::db::media::{self, UpsertEpisode, UpsertMovie, UpsertSeason, UpsertTvShow};
 use crate::db::requests::{self, EpisodeRef, MediaRequest};
@@ -12,9 +13,10 @@ use crate::services::languages::LanguagePreference;
 use crate::services::monitor;
 use crate::services::notifications;
 use crate::services::scorer::{
-    ReleaseScoringContext, ReleaseTarget, ScoredRelease, pick_best_release,
+    ReleaseScoringContext, ReleaseTarget, ScoredRelease, parse_quality_label, pick_best_release,
     score_releases_with_context,
 };
+use crate::services::worker;
 use crate::state::AppState;
 
 #[derive(Debug, Clone)]
@@ -80,6 +82,7 @@ pub async fn request_movie(
     .await?;
 
     if movie.status != "available" {
+        media::set_movie_monitored(&state.db, movie.id, true).await?;
         notifications::notify_movie_requested(
             state,
             &movie,
@@ -450,6 +453,32 @@ pub async fn search_movie_releases(
     original_language: Option<&str>,
     language_preference: &LanguagePreference,
 ) -> anyhow::Result<Vec<ScoredRelease>> {
+    search_movie_releases_ex(
+        state,
+        title,
+        original_title,
+        year,
+        imdb_id,
+        original_language,
+        language_preference,
+        None,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn search_movie_releases_ex(
+    state: &AppState,
+    title: &str,
+    original_title: Option<&str>,
+    year: Option<i32>,
+    imdb_id: Option<&str>,
+    original_language: Option<&str>,
+    language_preference: &LanguagePreference,
+    quality_profile: Option<&str>,
+    blocklist: Option<&BlocklistSet>,
+) -> anyhow::Result<Vec<ScoredRelease>> {
     let raw = state.prowlarr.search_movie(title, year, imdb_id).await?;
     let mut accepted_titles = vec![title];
     if let Some(orig) = original_title
@@ -458,14 +487,16 @@ pub async fn search_movie_releases(
     {
         accepted_titles.push(orig);
     }
+    let effective_indexers = state.config.indexers.effective_for_profile(quality_profile);
     let ctx = ReleaseScoringContext {
         accepted_titles,
         original_language,
         language_preference: Some(language_preference),
+        blocklist,
     };
     Ok(score_releases_with_context(
         raw,
-        &state.config.indexers,
+        &effective_indexers,
         ReleaseTarget::Movie,
         &ctx,
     ))
@@ -481,6 +512,34 @@ pub async fn search_tv_releases(
     imdb_id: Option<&str>,
     original_language: Option<&str>,
     language_preference: &LanguagePreference,
+) -> anyhow::Result<Vec<ScoredRelease>> {
+    search_tv_releases_ex(
+        state,
+        title,
+        original_name,
+        season,
+        episode,
+        imdb_id,
+        original_language,
+        language_preference,
+        None,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn search_tv_releases_ex(
+    state: &AppState,
+    title: &str,
+    original_name: Option<&str>,
+    season: i32,
+    episode: Option<i32>,
+    imdb_id: Option<&str>,
+    original_language: Option<&str>,
+    language_preference: &LanguagePreference,
+    quality_profile: Option<&str>,
+    blocklist: Option<&BlocklistSet>,
 ) -> anyhow::Result<Vec<ScoredRelease>> {
     let (raw, target) = match episode {
         Some(ep) => (
@@ -508,14 +567,16 @@ pub async fn search_tv_releases(
     {
         accepted_titles.push(orig);
     }
+    let effective_indexers = state.config.indexers.effective_for_profile(quality_profile);
     let ctx = ReleaseScoringContext {
         accepted_titles,
         original_language,
         language_preference: Some(language_preference),
+        blocklist,
     };
     Ok(score_releases_with_context(
         raw,
-        &state.config.indexers,
+        &effective_indexers,
         target,
         &ctx,
     ))
@@ -533,7 +594,10 @@ pub async fn auto_grab_movie(
     let lang_pref = movie
         .language_override()
         .resolve(&state.config.media.languages);
-    let scored = search_movie_releases(
+    let bl = blocklist::blocklist_set_for_movie(&state.db, movie.id)
+        .await
+        .unwrap_or_default();
+    let scored = search_movie_releases_ex(
         state,
         &movie.title,
         movie.original_title.as_deref(),
@@ -541,6 +605,8 @@ pub async fn auto_grab_movie(
         movie.imdb_id.as_deref(),
         movie.original_language.as_deref(),
         &lang_pref,
+        movie.quality_profile.as_deref(),
+        Some(&bl),
     )
     .await?;
     let Some(best) = pick_best_release(&scored) else {
@@ -556,7 +622,8 @@ pub async fn auto_grab_movie(
         request_id,
     };
 
-    let dl = grab_release(
+    let quality_label = best.meta.quality_label();
+    let dl = grab_release_with_quality(
         state,
         target,
         &best.release.title,
@@ -564,6 +631,8 @@ pub async fn auto_grab_movie(
         best.release.info_hash.as_deref(),
         best.release.preferred_download_link().unwrap_or_default(),
         best.release.size,
+        quality_label.as_deref(),
+        Some(best.score),
     )
     .await?;
     Ok(Some(dl))
@@ -590,7 +659,10 @@ pub async fn auto_grab_tv_selection(
 
     // 1. Whole-season grabs (prefer season packs; fall back to individual wanted episodes)
     for &season in season_numbers {
-        let scored = search_tv_releases(
+        let bl = blocklist::blocklist_set_for_tv(&state.db, show.id, Some(season), None)
+            .await
+            .unwrap_or_default();
+        let scored = search_tv_releases_ex(
             state,
             &show.title,
             show.original_name.as_deref(),
@@ -599,6 +671,8 @@ pub async fn auto_grab_tv_selection(
             show.imdb_id.as_deref(),
             show.original_language.as_deref(),
             &lang_pref,
+            show.quality_profile.as_deref(),
+            Some(&bl),
         )
         .await?;
         if let Some(best) = scored.iter().find(|r| {
@@ -615,7 +689,8 @@ pub async fn auto_grab_tv_selection(
                 episode_number: None,
                 request_id,
             };
-            grab_release(
+            let quality_label = best.meta.quality_label();
+            grab_release_with_quality(
                 state,
                 target,
                 &best.release.title,
@@ -623,6 +698,8 @@ pub async fn auto_grab_tv_selection(
                 best.release.info_hash.as_deref(),
                 best.release.preferred_download_link().unwrap_or_default(),
                 best.release.size,
+                quality_label.as_deref(),
+                Some(best.score),
             )
             .await?;
             grabbed += 1;
@@ -679,7 +756,11 @@ pub async fn auto_grab_tv_episodes(
 
     let mut grabbed = 0usize;
     for ep in episodes {
-        let scored = search_tv_releases(
+        let bl =
+            blocklist::blocklist_set_for_tv(&state.db, show.id, Some(ep.season), Some(ep.episode))
+                .await
+                .unwrap_or_default();
+        let scored = search_tv_releases_ex(
             state,
             &show.title,
             show.original_name.as_deref(),
@@ -688,6 +769,8 @@ pub async fn auto_grab_tv_episodes(
             show.imdb_id.as_deref(),
             show.original_language.as_deref(),
             &lang_pref,
+            show.quality_profile.as_deref(),
+            Some(&bl),
         )
         .await?;
         // For single-episode auto-grab, prefer an exact episode release (not a full season pack)
@@ -711,7 +794,8 @@ pub async fn auto_grab_tv_episodes(
                 episode_number: Some(ep.episode),
                 request_id,
             };
-            grab_release(
+            let quality_label = best.meta.quality_label();
+            grab_release_with_quality(
                 state,
                 target,
                 &best.release.title,
@@ -719,6 +803,8 @@ pub async fn auto_grab_tv_episodes(
                 best.release.info_hash.as_deref(),
                 best.release.preferred_download_link().unwrap_or_default(),
                 best.release.size,
+                quality_label.as_deref(),
+                Some(best.score),
             )
             .await?;
             grabbed += 1;
@@ -737,6 +823,32 @@ pub async fn grab_release(
     download_url: &str,
     size_bytes: i64,
 ) -> anyhow::Result<Download> {
+    grab_release_with_quality(
+        state,
+        target,
+        release_title,
+        indexer_name,
+        info_hash,
+        download_url,
+        size_bytes,
+        None,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn grab_release_with_quality(
+    state: &AppState,
+    target: GrabTarget,
+    release_title: &str,
+    indexer_name: &str,
+    info_hash: Option<&str>,
+    download_url: &str,
+    size_bytes: i64,
+    quality_label: Option<&str>,
+    quality_score: Option<i32>,
+) -> anyhow::Result<Download> {
     if download_url.trim().is_empty() {
         bail!("Release has no valid torrent download URL or magnet link");
     }
@@ -747,7 +859,11 @@ pub async fn grab_release(
         &state.config.downloads.qbittorrent.category_tv
     };
 
-    let dl = downloads::create_download(
+    let inferred_quality = quality_label
+        .map(ToOwned::to_owned)
+        .or_else(|| parse_quality_label(release_title));
+
+    let dl = downloads::create_download_with_quality(
         &state.db,
         &NewDownload {
             media_type: target.media_type.clone(),
@@ -762,6 +878,8 @@ pub async fn grab_release(
             download_url: download_url.to_string(),
             size_bytes,
         },
+        inferred_quality.as_deref(),
+        quality_score,
     )
     .await?;
 
@@ -803,7 +921,10 @@ pub async fn grab_release(
 
     downloads::update_status(&state.db, dl.id, "downloading", None).await?;
 
-    if let Some(movie_id) = target.movie_id {
+    if let Some(movie_id) = target.movie_id
+        && let Some(m) = media::find_movie_by_id(&state.db, movie_id).await?
+        && m.status != "available"
+    {
         media::update_movie_status(&state.db, movie_id, "downloading", None).await?;
         requests::sync_movie_requests_status(&state.db, movie_id, "downloading").await?;
     }
@@ -822,4 +943,91 @@ pub async fn grab_release(
     notifications::notify_download_grabbed(state, &dl).await;
     state.wake_worker();
     Ok(dl)
+}
+
+/// Cancels (if active in qBittorrent), adds the release to `blocklisted_releases`, and
+/// immediately searches Prowlarr for the next best non-blocklisted release.
+pub async fn blocklist_and_retry_download(
+    state: &AppState,
+    download_id: i64,
+    reason: &str,
+) -> anyhow::Result<Option<Download>> {
+    let Some(dl) = downloads::find_by_id(&state.db, download_id).await? else {
+        bail!("Download not found");
+    };
+
+    if state.qbittorrent.is_configured() {
+        let mut target_hash = dl.info_hash.clone().filter(|h| !h.trim().is_empty());
+        if target_hash.is_none()
+            && let Ok(torrents) = state.qbittorrent.list_torrents(None, None).await
+        {
+            target_hash = torrents
+                .into_iter()
+                .find(|t| t.has_tag(&dl.tag))
+                .map(|t| t.hash);
+        }
+        if let Some(ref hash) = target_hash
+            && let Err(err) = state.qbittorrent.delete_torrent(hash, true).await
+        {
+            warn!(download_id = dl.id, error = %err, "Failed to remove blocklisted torrent from qBittorrent");
+        }
+    }
+
+    blocklist::add_entry(
+        &state.db,
+        &NewBlocklistEntry {
+            media_type: dl.media_type.clone(),
+            movie_id: dl.movie_id,
+            tv_show_id: dl.tv_show_id,
+            season_number: dl.season_number,
+            episode_number: dl.episode_number,
+            info_hash: dl.info_hash.clone(),
+            release_title: dl.title.clone(),
+            indexer_name: dl.indexer_name.clone(),
+            reason: reason.to_string(),
+        },
+    )
+    .await?;
+
+    let err_note = if reason.trim().is_empty() {
+        "Blocklisted by admin".to_string()
+    } else {
+        format!("Blocklisted: {reason}")
+    };
+    downloads::update_status(&state.db, dl.id, "failed", Some(&err_note)).await?;
+    worker::reconcile_failed_download_media(&state.db, &dl).await?;
+
+    if dl.media_type == "movie"
+        && let Some(movie_id) = dl.movie_id
+        && let Some(movie) = media::find_movie_by_id(&state.db, movie_id).await?
+    {
+        return auto_grab_movie(state, &movie, dl.request_id).await;
+    }
+
+    if dl.media_type == "tv"
+        && let Some(tv_show_id) = dl.tv_show_id
+        && let Some(season_num) = dl.season_number
+        && let Some(show) = media::find_tv_show_by_id(&state.db, tv_show_id).await?
+    {
+        let grabbed = if let Some(ep_num) = dl.episode_number {
+            auto_grab_tv_episodes(
+                state,
+                &show,
+                &[EpisodeRef {
+                    season: season_num,
+                    episode: ep_num,
+                }],
+                dl.request_id,
+            )
+            .await?
+        } else {
+            auto_grab_tv_selection(state, &show, &[season_num], &[], dl.request_id).await?
+        };
+        if grabbed > 0 {
+            let recent = downloads::list_active_for_tv_show(&state.db, tv_show_id).await?;
+            return Ok(recent.into_iter().next());
+        }
+    }
+
+    Ok(None)
 }

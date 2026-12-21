@@ -4,7 +4,7 @@ use topcoat::context::{Cx, context};
 use topcoat::metadata::Metadata;
 use topcoat::router::content::Form;
 use topcoat::router::error::{SeeOther, see_other};
-use topcoat::router::{href, page, route};
+use topcoat::router::{href, page, query_params, route};
 use topcoat::runtime::{Signal, shard, signal};
 use topcoat::view::{View, view};
 
@@ -16,6 +16,12 @@ use crate::services::auth::{require_admin, require_user};
 use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
 use crate::services::importer;
 use crate::state::AppState;
+
+#[query_params]
+struct LibraryQuery {
+    q: Option<String>,
+    sort: Option<String>,
+}
 
 #[derive(Deserialize)]
 pub struct RemoveLibraryItemForm {
@@ -31,12 +37,77 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let state: &AppState = context(cx);
     let flash = take_flash(cx);
 
-    let movies = media::list_movies(&state.db, None)
+    let qp = query_params::<LibraryQuery>(cx).ok();
+    let search_q = qp
+        .as_ref()
+        .and_then(|q| q.q.clone())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let sort_key = qp
+        .as_ref()
+        .and_then(|q| q.sort.clone())
+        .unwrap_or_else(|| "recent".to_string());
+
+    let mut movies = media::list_movies(&state.db, None)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
-    let shows = media::list_tv_shows(&state.db, None)
+    let mut shows = media::list_tv_shows(&state.db, None)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
+
+    if !search_q.is_empty() {
+        let needle = search_q.to_ascii_lowercase();
+        movies.retain(|m| {
+            m.title.to_ascii_lowercase().contains(&needle)
+                || m.original_title
+                    .as_deref()
+                    .is_some_and(|o| o.to_ascii_lowercase().contains(&needle))
+        });
+        shows.retain(|s| {
+            s.title.to_ascii_lowercase().contains(&needle)
+                || s.original_name
+                    .as_deref()
+                    .is_some_and(|o| o.to_ascii_lowercase().contains(&needle))
+        });
+    }
+
+    match sort_key.as_str() {
+        "title" => {
+            movies.sort_by(|a, b| {
+                a.title
+                    .to_ascii_lowercase()
+                    .cmp(&b.title.to_ascii_lowercase())
+            });
+            shows.sort_by(|a, b| {
+                a.title
+                    .to_ascii_lowercase()
+                    .cmp(&b.title.to_ascii_lowercase())
+            });
+        }
+        "year_desc" => {
+            movies.sort_by(|a, b| b.year.cmp(&a.year).then_with(|| a.title.cmp(&b.title)));
+            shows.sort_by(|a, b| b.year.cmp(&a.year).then_with(|| a.title.cmp(&b.title)));
+        }
+        "year_asc" => {
+            movies.sort_by(|a, b| {
+                a.year
+                    .unwrap_or(i32::MAX)
+                    .cmp(&b.year.unwrap_or(i32::MAX))
+                    .then_with(|| a.title.cmp(&b.title))
+            });
+            shows.sort_by(|a, b| {
+                a.year
+                    .unwrap_or(i32::MAX)
+                    .cmp(&b.year.unwrap_or(i32::MAX))
+                    .then_with(|| a.title.cmp(&b.title))
+            });
+        }
+        _ => {}
+    }
+
+    let base_href = href!(page).resolve(cx);
+    let filter_placeholder = t!(filter_title_placeholder).resolve(cx).into_owned();
 
     let movie_cards: Vec<(MediaSummary, String)> = movies
         .into_iter()
@@ -114,6 +185,43 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 if let Some(ref fl) = flash {
                     alert_box(kind: fl.kind.as_str(), message: &fl.message)
                 }
+
+                <form
+                    method="GET"
+                    action=(&base_href)
+                    class="flex flex-wrap items-center gap-2"
+                >
+                    <input
+                        type="search"
+                        name="q"
+                        value=(&search_q)
+                        placeholder=(&filter_placeholder)
+                        class="h-9 w-52 rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-600 sm:w-64"
+                    >
+                    <select
+                        name="sort"
+                        class="h-9 rounded-lg border border-zinc-800 bg-zinc-950 pl-2.5 pr-8 text-xs text-zinc-100 outline-none focus:border-zinc-600"
+                    >
+                        <option value="recent" selected=(sort_key == "recent")>
+                            (t!(sort_recent))
+                        </option>
+                        <option value="title" selected=(sort_key == "title")>
+                            (t!(sort_title))
+                        </option>
+                        <option value="year_desc" selected=(sort_key == "year_desc")>
+                            (t!(sort_year_desc))
+                        </option>
+                        <option value="year_asc" selected=(sort_key == "year_asc")>
+                            (t!(sort_year_asc))
+                        </option>
+                    </select>
+                    <button
+                        type="submit"
+                        class="h-9 rounded-lg border border-zinc-800 bg-zinc-900 px-3 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:text-white"
+                    >
+                        (t!(filter_apply))
+                    </button>
+                </form>
 
                 <section class="space-y-4">
                     <div class="flex items-baseline gap-2.5">

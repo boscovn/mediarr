@@ -12,8 +12,10 @@ use topcoat::runtime::{Signal, shard, signal};
 use topcoat::view::{View, class, emit, live, view};
 
 use crate::components::{
-    alert_box, app_shell, detected_audio_badges, language_override_panel, status_badge,
+    alert_box, app_shell, detected_audio_badges, language_override_panel, media_card,
+    quality_profile_panel, release_filter_bar, status_badge,
 };
+use crate::db::blocklist;
 use crate::db::media::{self, Episode, UpsertEpisode, UpsertSeason, UpsertTvShow};
 use crate::db::requests::EpisodeRef;
 use crate::i18n::{active_locale_code, strip_isolates, t};
@@ -44,6 +46,14 @@ pub struct GrabTvForm {
     pub info_hash: String,
     #[serde(default)]
     pub size_bytes: i64,
+    #[serde(default)]
+    pub quality_score: Option<i32>,
+}
+
+#[derive(Deserialize)]
+pub struct QualityProfileForm {
+    #[serde(default)]
+    pub quality_profile: String,
 }
 
 #[derive(Deserialize)]
@@ -200,6 +210,27 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         .unwrap_or_default();
     let effective_lang = current_override.resolve(&state.config.media.languages);
     let lang_action = href!(update_language, tmdb_id: id).resolve(cx);
+    let quality_action = href!(update_quality_profile, tmdb_id: id).resolve(cx);
+    let available_profiles: Vec<String> = state
+        .config
+        .indexers
+        .quality_profiles
+        .keys()
+        .cloned()
+        .collect();
+    let default_profile = state.config.indexers.default_quality_profile.clone();
+    let current_quality_profile = local_show.as_ref().and_then(|s| s.quality_profile.clone());
+
+    let recommendations = if tmdb_show.is_ok() && state.tmdb.is_configured() {
+        state.tmdb.tv_recommendations(id).await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let rec_ids: Vec<i64> = recommendations.iter().take(12).map(|t| t.tmdb_id).collect();
+    let rec_statuses = media::tv_statuses_by_tmdb(&state.db, &rec_ids)
+        .await
+        .unwrap_or_default();
+
     let tv_note_placeholder = t!(tv_note_placeholder).resolve(cx).into_owned();
 
     Ok(view! {
@@ -747,6 +778,12 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         }
 
                         if user.is_admin() {
+                            quality_profile_panel(
+                                action: &quality_action,
+                                current_override: current_quality_profile.as_deref(),
+                                available_profiles: &available_profiles,
+                                default_profile: default_profile.as_deref()
+                            )
                             tv_releases_shard(
                                 tmdb_id: id,
                                 season: $(search_season.get()),
@@ -755,11 +792,85 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 search_episode: search_episode.clone()
                             )
                         }
+
+                        if !recommendations.is_empty() {
+                            <section class="space-y-4 pt-2">
+                                <h2
+                                    class="text-base font-semibold tracking-tight text-zinc-100"
+                                >
+                                    (t!(detail_recommendations))
+                                </h2>
+                                <div
+                                    class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
+                                >
+                                    for rec in recommendations.iter().take(12) {
+                                        media_card(
+                                            item: rec,
+                                            local_status: rec_statuses
+                                                .get(&rec.tmdb_id)
+                                                .map(String::as_str)
+                                        )
+                                    }
+                                </div>
+                            </section>
+                        }
                     </div>
                 }
             }
         )
     })
+}
+
+#[route(POST "./quality-profile")]
+pub async fn update_quality_profile(
+    cx: &Cx,
+    Form(form): Form<QualityProfileForm>,
+) -> Result<SeeOther> {
+    let _admin = require_admin(cx).await?;
+    let id = *tmdb_id(cx)?;
+    let state: &AppState = context(cx);
+    let base = href!(page, tmdb_id: id).resolve(cx);
+
+    let show = match media::find_tv_show_by_tmdb(&state.db, id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?
+    {
+        Some(s) => s,
+        None => {
+            let details = state
+                .tmdb
+                .tv_details(id)
+                .await
+                .map_err(topcoat::Error::from_anyhow)?;
+            media::upsert_tv_show(
+                &state.db,
+                &UpsertTvShow {
+                    tmdb_id: details.id,
+                    imdb_id: details.imdb_id(),
+                    title: details.name.clone(),
+                    original_name: details.original_name.clone(),
+                    original_language: details.original_language.clone(),
+                    overview: details.overview.clone(),
+                    first_air_date: details.first_air_date.clone(),
+                    year: details.year(),
+                    poster_path: details.poster_path.clone(),
+                    backdrop_path: details.backdrop_path.clone(),
+                    show_status: details.status.clone(),
+                },
+            )
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+        }
+    };
+
+    let prof = form.quality_profile.trim();
+    let chosen = (!prof.is_empty() && state.config.indexers.quality_profiles.contains_key(prof))
+        .then_some(prof);
+    media::update_tv_show_quality_profile(&state.db, show.id, chosen)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
+    set_flash(cx, FlashMessage::success(FlashText::QualityProfileSaved));
+    Ok(see_other(base))
 }
 
 #[route(POST "./language")]
@@ -1085,6 +1196,13 @@ async fn tv_season_episodes_shard(
                                                 </p>
                                             }
                                             if let Some(local_ep) = local {
+                                                if let Some(ref ql) = local_ep.quality_label {
+                                                    <span
+                                                        class="mt-1 inline-block rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300"
+                                                    >
+                                                        (ql)
+                                                    </span>
+                                                }
                                                 if let Some(ref file_path) = local_ep.file_path {
                                                     <div
                                                         class="mt-1 truncate font-mono text-[11px] text-emerald-400/80"
@@ -1514,7 +1632,7 @@ pub async fn grab_tv(cx: &Cx, Form(form): Form<GrabTvForm>) -> Result<SeeOther> 
         request_id: None,
     };
 
-    match requests::grab_release(
+    match requests::grab_release_with_quality(
         state,
         target,
         &form.title,
@@ -1522,6 +1640,8 @@ pub async fn grab_tv(cx: &Cx, Form(form): Form<GrabTvForm>) -> Result<SeeOther> 
         info_hash,
         &form.download_url,
         form.size_bytes,
+        None,
+        form.quality_score,
     )
     .await
     {
@@ -1574,6 +1694,7 @@ async fn tv_releases_shard(
                 let close_loading_episode = search_episode.clone();
                 emit! {
                     <section
+                        data-release-filter-root="1"
                         class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5"
                     >
                         <div
@@ -1616,12 +1737,26 @@ async fn tv_releases_shard(
                 }?;
 
                 let state: &AppState = context(cx);
-                let local_override = media::find_tv_show_by_tmdb(&state.db, tmdb_id)
+                let local_show_row = media::find_tv_show_by_tmdb(&state.db, tmdb_id)
                     .await
                     .ok()
-                    .flatten()
+                    .flatten();
+                let local_override = local_show_row
+                    .as_ref()
                     .map(|s| s.language_override())
                     .unwrap_or_default();
+                let quality_profile = local_show_row
+                    .as_ref()
+                    .and_then(|s| s.quality_profile.clone());
+                let bl = match local_show_row.as_ref() {
+                    Some(s) => blocklist::blocklist_set_for_tv(
+                        &state.db,
+                        s.id,
+                        Some(season),
+                        ep_opt,
+                    ).await.unwrap_or_default(),
+                    None => blocklist::BlocklistSet::default(),
+                };
                 let lang_pref = local_override.resolve(&state.config.media.languages);
 
                 let (show_name, releases): (
@@ -1629,7 +1764,7 @@ async fn tv_releases_shard(
                     std::result::Result<Vec<ScoredRelease>, String>,
                 ) = match state.tmdb.tv_details(tmdb_id).await {
                     Ok(details) => {
-                        let res = requests::search_tv_releases(
+                        let res = requests::search_tv_releases_ex(
                             state,
                             &details.name,
                             details.original_name.as_deref(),
@@ -1638,6 +1773,8 @@ async fn tv_releases_shard(
                             details.imdb_id().as_deref(),
                             details.original_language.as_deref(),
                             &lang_pref,
+                            quality_profile.as_deref(),
+                            Some(&bl),
                         ).await.map_err(
                             |e| {
                                 let msg = e.to_string();
@@ -1663,6 +1800,7 @@ async fn tv_releases_shard(
 
                 emit! {
                     <section
+                        data-release-filter-root="1"
                         class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5"
                     >
                         <div
@@ -1702,6 +1840,7 @@ async fn tv_releases_shard(
                                 </p>
                             }
                             Ok(list) => {
+                                release_filter_bar()
                                 <div class="overflow-x-auto">
                                     <table class="w-full text-left text-sm">
                                         <thead
@@ -1726,7 +1865,22 @@ async fn tv_releases_shard(
                                                 } else {
                                                     ep_opt.or(scored.meta.episode).unwrap_or(0)
                                                 };
-                                                <tr class="transition hover:bg-zinc-900/80">
+                                                let row_res = scored
+                                                    .meta
+                                                    .resolution
+                                                    .as_deref()
+                                                    .unwrap_or("");
+                                                <tr
+                                                    data-release-row="1"
+                                                    data-release-title=(&scored.release.title)
+                                                    data-release-res=(row_res)
+                                                    data-release-rejected=(if scored.rejected {
+                                                        "1"
+                                                    } else {
+                                                        "0"
+                                                    })
+                                                    class="transition hover:bg-zinc-900/80"
+                                                >
                                                     <td class="py-3 pr-4">
                                                         <div class="text-sm font-medium text-zinc-100">
                                                             (&scored.release.title)
@@ -1769,6 +1923,13 @@ async fn tv_releases_shard(
                                                                 </span>
                                                             }
                                                             detected_audio_badges(audio: &scored.meta.audio)
+                                                            if scored.blocklisted {
+                                                                <span
+                                                                    class="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300"
+                                                                >
+                                                                    (t!(releases_blocklisted))
+                                                                </span>
+                                                            }
                                                             if scored.rejected {
                                                                 <span
                                                                     class="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300"
@@ -1831,6 +1992,11 @@ async fn tv_releases_shard(
                                                                     type="hidden"
                                                                     name="size_bytes"
                                                                     value=(scored.release.size)
+                                                                >
+                                                                <input
+                                                                    type="hidden"
+                                                                    name="quality_score"
+                                                                    value=(scored.score)
                                                                 >
                                                                 <button
                                                                     type="submit"

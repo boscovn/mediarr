@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -296,6 +297,67 @@ pub struct IndexersConfig {
     pub prowlarr: ProwlarrConfig,
     #[serde(default)]
     pub scoring_rules: Vec<ScoringRule>,
+    #[serde(default)]
+    pub default_quality_profile: Option<String>,
+    #[serde(default)]
+    pub quality_profiles: BTreeMap<String, QualityProfile>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct QualityProfile {
+    #[serde(default)]
+    pub preferred_resolutions: Option<Vec<String>>,
+    #[serde(default)]
+    pub min_seeders: Option<i64>,
+    #[serde(default)]
+    pub scoring_rules: Vec<ScoringRule>,
+    #[serde(default)]
+    pub upgrade_allowed: bool,
+    #[serde(default)]
+    pub upgrade_until_score: i32,
+}
+
+impl IndexersConfig {
+    pub fn profile_names(&self) -> Vec<&str> {
+        self.quality_profiles.keys().map(String::as_str).collect()
+    }
+
+    pub fn resolve_profile_name<'a>(&'a self, override_name: Option<&'a str>) -> Option<&'a str> {
+        override_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && self.quality_profiles.contains_key(*s))
+            .or_else(|| {
+                self.default_quality_profile
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && self.quality_profiles.contains_key(*s))
+            })
+    }
+
+    pub fn resolved_profile(&self, override_name: Option<&str>) -> Option<(&str, &QualityProfile)> {
+        let name = self.resolve_profile_name(override_name)?;
+        self.quality_profiles
+            .get_key_value(name)
+            .map(|(k, p)| (k.as_str(), p))
+    }
+
+    /// Returns a cloned `IndexersConfig` with the requested quality profile (or default profile) applied.
+    pub fn effective_for_profile(&self, override_name: Option<&str>) -> Self {
+        let Some((_, profile)) = self.resolved_profile(override_name) else {
+            return self.clone();
+        };
+        let mut effective = self.clone();
+        if let Some(ref res) = profile.preferred_resolutions {
+            effective.prowlarr.preferred_resolutions = res.clone();
+        }
+        if let Some(min_seeders) = profile.min_seeders {
+            effective.prowlarr.min_seeders = min_seeders;
+        }
+        if !profile.scoring_rules.is_empty() {
+            effective.scoring_rules = profile.scoring_rules.clone();
+        }
+        effective
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -390,6 +452,8 @@ pub struct MonitoringConfig {
     pub episode_search_interval_minutes: u64,
     #[serde(default)]
     pub air_date_delay_days: u32,
+    #[serde(default)]
+    pub movie_release_delay_days: u32,
 }
 
 impl Default for MonitoringConfig {
@@ -399,6 +463,7 @@ impl Default for MonitoringConfig {
             metadata_refresh_interval_minutes: default_metadata_refresh_interval_minutes(),
             episode_search_interval_minutes: default_episode_search_interval_minutes(),
             air_date_delay_days: 0,
+            movie_release_delay_days: 0,
         }
     }
 }
@@ -636,6 +701,21 @@ impl Config {
             return Err(ConfigError::Validation(
                 "indexers.prowlarr.timeout_seconds must be > 0".into(),
             ));
+        }
+        if let Some(ref default_prof) = self.indexers.default_quality_profile {
+            let trimmed = default_prof.trim();
+            if !trimmed.is_empty() && !self.indexers.quality_profiles.contains_key(trimmed) {
+                return Err(ConfigError::Validation(format!(
+                    "indexers.default_quality_profile '{trimmed}' does not exist in [indexers.quality_profiles.*]"
+                )));
+            }
+        }
+        for name in self.indexers.quality_profiles.keys() {
+            if name.trim().is_empty() {
+                return Err(ConfigError::Validation(
+                    "indexers.quality_profiles cannot contain an empty profile name".into(),
+                ));
+            }
         }
         if self.media.remote_download_prefix.is_some() ^ self.media.local_download_prefix.is_some()
         {

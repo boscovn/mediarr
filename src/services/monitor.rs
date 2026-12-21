@@ -4,14 +4,19 @@ use anyhow::Context;
 use chrono::{Duration, NaiveDate, Utc};
 use tracing::{debug, info, warn};
 
+use crate::db::blocklist;
 use crate::db::downloads;
-use crate::db::media::{self, Episode, TvShow, UpsertEpisode, UpsertSeason, UpsertTvShow};
+use crate::db::media::{
+    self, Episode, Movie, TvShow, UpsertEpisode, UpsertMovie, UpsertSeason, UpsertTvShow,
+};
 use crate::db::requests::{self as db_requests, EpisodeRef, MediaRequest};
 use crate::integrations::tmdb::TvDetails;
 use crate::services::requests::{self, GrabTarget};
+use crate::services::scorer::pick_best_release;
 use crate::state::AppState;
 
 const MAX_CONSECUTIVE_SEARCH_ERRORS: usize = 3;
+const UPGRADE_SCORE_MARGIN: i32 = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackMode {
@@ -46,6 +51,21 @@ pub struct EpisodeSearchSummary {
 pub struct TvMonitorCycleSummary {
     pub metadata: MetadataRefreshSummary,
     pub search: EpisodeSearchSummary,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MovieSearchSummary {
+    pub movies_checked: usize,
+    pub movies_searched: usize,
+    pub torrents_grabbed: usize,
+    pub upgrades_grabbed: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FullMonitorCycleSummary {
+    pub tv: TvMonitorCycleSummary,
+    pub movies_refreshed: usize,
+    pub movies: MovieSearchSummary,
 }
 
 pub fn parse_air_date(raw: Option<&str>) -> Option<NaiveDate> {
@@ -449,7 +469,7 @@ pub async fn refresh_tv_metadata_once(state: &AppState) -> anyhow::Result<Metada
 
         summary.shows_checked += 1;
 
-        let details = match state.tmdb.tv_details(show.tmdb_id).await {
+        let details = match state.tmdb.tv_details_fresh(show.tmdb_id).await {
             Ok(d) => d,
             Err(err) => {
                 warn!(
@@ -520,7 +540,7 @@ pub async fn refresh_tv_metadata_once(state: &AppState) -> anyhow::Result<Metada
             summary.seasons_synced += 1;
             match state
                 .tmdb
-                .season_details(show.tmdb_id, season_summary.season_number)
+                .season_details_fresh(show.tmdb_id, season_summary.season_number)
                 .await
             {
                 Ok(sd) => {
@@ -717,7 +737,10 @@ async fn search_wanted_for_show_inner(
             });
 
         if eligible_for_season_pack {
-            match requests::search_tv_releases(
+            let bl = blocklist::blocklist_set_for_tv(&state.db, show.id, Some(season_num), None)
+                .await
+                .unwrap_or_default();
+            match requests::search_tv_releases_ex(
                 state,
                 &show.title,
                 show.original_name.as_deref(),
@@ -726,6 +749,8 @@ async fn search_wanted_for_show_inner(
                 show.imdb_id.as_deref(),
                 show.original_language.as_deref(),
                 &lang_pref,
+                show.quality_profile.as_deref(),
+                Some(&bl),
             )
             .await
             {
@@ -746,7 +771,8 @@ async fn search_wanted_for_show_inner(
                             episode_number: None,
                             request_id: req_id,
                         };
-                        match requests::grab_release(
+                        let quality_label = best.meta.quality_label();
+                        match requests::grab_release_with_quality(
                             state,
                             target,
                             &best.release.title,
@@ -754,6 +780,8 @@ async fn search_wanted_for_show_inner(
                             best.release.info_hash.as_deref(),
                             best.release.preferred_download_link().unwrap_or_default(),
                             best.release.size,
+                            quality_label.as_deref(),
+                            Some(best.score),
                         )
                         .await
                         {
@@ -920,4 +948,251 @@ pub async fn run_tv_monitor_cycle_at(
     let metadata = refresh_tv_metadata_once(state).await?;
     let search = search_wanted_episodes_at(state, today_utc).await?;
     Ok(TvMonitorCycleSummary { metadata, search })
+}
+
+/// Explicitly toggles automatic release-date monitoring for a movie.
+pub async fn toggle_movie_monitoring(
+    state: &AppState,
+    tmdb_id: i64,
+    monitored: bool,
+) -> anyhow::Result<Option<Movie>> {
+    let movie = if let Some(existing) = media::find_movie_by_tmdb(&state.db, tmdb_id).await? {
+        existing
+    } else if monitored {
+        let details = state
+            .tmdb
+            .movie_details(tmdb_id)
+            .await
+            .context("failed to fetch movie details from TMDB")?;
+        media::upsert_movie(
+            &state.db,
+            &UpsertMovie {
+                tmdb_id: details.id,
+                imdb_id: details.imdb_id(),
+                title: details.title.clone(),
+                original_title: details.original_title.clone(),
+                original_language: details.original_language.clone(),
+                overview: details.overview.clone(),
+                release_date: details.release_date.clone(),
+                year: details.year(),
+                poster_path: details.poster_path.clone(),
+                backdrop_path: details.backdrop_path.clone(),
+                runtime_minutes: details.runtime,
+            },
+        )
+        .await?
+    } else {
+        return Ok(None);
+    };
+
+    media::set_movie_monitored(&state.db, movie.id, monitored).await?;
+    if monitored {
+        state.wake_tv_monitor();
+    }
+    media::find_movie_by_id(&state.db, movie.id).await
+}
+
+/// Refreshes TMDB metadata (including release dates) for monitored, not-yet-available movies.
+pub async fn refresh_movie_metadata_once(state: &AppState) -> anyhow::Result<usize> {
+    if !state.tmdb.is_configured() {
+        return Ok(0);
+    }
+    let monitored = media::list_monitored_movies(&state.db).await?;
+    let mut refreshed = 0usize;
+    for movie in monitored {
+        if movie.status == "available" {
+            continue;
+        }
+        let Ok(details) = state.tmdb.movie_details_fresh(movie.tmdb_id).await else {
+            continue;
+        };
+        let _ = media::upsert_movie(
+            &state.db,
+            &UpsertMovie {
+                tmdb_id: details.id,
+                imdb_id: details.imdb_id(),
+                title: details.title.clone(),
+                original_title: details.original_title.clone(),
+                original_language: details.original_language.clone(),
+                overview: details.overview.clone(),
+                release_date: details.release_date.clone(),
+                year: details.year(),
+                poster_path: details.poster_path.clone(),
+                backdrop_path: details.backdrop_path.clone(),
+                runtime_minutes: details.runtime,
+            },
+        )
+        .await?;
+        refreshed += 1;
+    }
+    Ok(refreshed)
+}
+
+/// Searches Prowlarr for monitored movies that have reached their release date (or qualify for
+/// a quality upgrade under their resolved quality profile).
+pub async fn search_wanted_movies_once(state: &AppState) -> anyhow::Result<MovieSearchSummary> {
+    search_wanted_movies_at(state, Utc::now().date_naive()).await
+}
+
+pub async fn search_wanted_movies_at(
+    state: &AppState,
+    today_utc: NaiveDate,
+) -> anyhow::Result<MovieSearchSummary> {
+    let mut summary = MovieSearchSummary::default();
+    if !state.prowlarr.is_configured() || !state.qbittorrent.is_configured() {
+        return Ok(summary);
+    }
+
+    let cutoff = air_date_cutoff(today_utc, state.config.monitoring.movie_release_delay_days);
+    let movies = media::list_monitored_movies(&state.db).await?;
+    let mut consecutive_errors = 0usize;
+
+    for movie in movies {
+        if consecutive_errors >= MAX_CONSECUTIVE_SEARCH_ERRORS {
+            break;
+        }
+        summary.movies_checked += 1;
+
+        if movie.status == "downloading" {
+            continue;
+        }
+
+        // Skip if an active download already exists for this movie
+        let has_active_dl = downloads::list_active(&state.db)
+            .await?
+            .into_iter()
+            .any(|d| d.movie_id == Some(movie.id));
+        if has_active_dl {
+            continue;
+        }
+
+        if movie.status == "available" {
+            // Quality upgrade path if configured on resolved quality profile
+            let Some((_, profile)) = state
+                .config
+                .indexers
+                .resolved_profile(movie.quality_profile.as_deref())
+            else {
+                continue;
+            };
+            let current_score = movie.quality_score.unwrap_or(0);
+            if !profile.upgrade_allowed || current_score >= profile.upgrade_until_score {
+                continue;
+            }
+            summary.movies_searched += 1;
+            let lang_pref = movie
+                .language_override()
+                .resolve(&state.config.media.languages);
+            let bl = blocklist::blocklist_set_for_movie(&state.db, movie.id)
+                .await
+                .unwrap_or_default();
+            match requests::search_movie_releases_ex(
+                state,
+                &movie.title,
+                movie.original_title.as_deref(),
+                movie.year,
+                movie.imdb_id.as_deref(),
+                movie.original_language.as_deref(),
+                &lang_pref,
+                movie.quality_profile.as_deref(),
+                Some(&bl),
+            )
+            .await
+            {
+                Ok(scored) => {
+                    consecutive_errors = 0;
+                    if let Some(best) = pick_best_release(&scored)
+                        && best.score >= current_score + UPGRADE_SCORE_MARGIN
+                    {
+                        let target = GrabTarget {
+                            media_type: "movie".to_string(),
+                            movie_id: Some(movie.id),
+                            tv_show_id: None,
+                            season_number: None,
+                            episode_number: None,
+                            request_id: None,
+                        };
+                        let quality_label = best.meta.quality_label();
+                        if requests::grab_release_with_quality(
+                            state,
+                            target,
+                            &best.release.title,
+                            &best.release.indexer,
+                            best.release.info_hash.as_deref(),
+                            best.release.preferred_download_link().unwrap_or_default(),
+                            best.release.size,
+                            quality_label.as_deref(),
+                            Some(best.score),
+                        )
+                        .await
+                        .is_ok()
+                        {
+                            summary.torrents_grabbed += 1;
+                            summary.upgrades_grabbed += 1;
+                        }
+                    }
+                }
+                Err(err) => {
+                    consecutive_errors += 1;
+                    warn!(
+                        movie_id = movie.id,
+                        error = %err,
+                        "Movie quality upgrade search failed"
+                    );
+                }
+            }
+            continue;
+        }
+
+        // Missing / upcoming movie path: wait until release date <= cutoff
+        if !is_episode_aired(movie.release_date.as_deref(), cutoff) {
+            continue;
+        }
+
+        // Never auto-grab if the only request is pending admin approval
+        let latest_req = db_requests::find_latest_for_media(&state.db, "movie", movie.tmdb_id)
+            .await
+            .ok()
+            .flatten();
+        if let Some(ref req) = latest_req
+            && matches!(req.status.as_str(), "pending" | "declined")
+        {
+            continue;
+        }
+
+        summary.movies_searched += 1;
+        let req_id = latest_req.map(|r| r.id);
+        match requests::auto_grab_movie(state, &movie, req_id).await {
+            Ok(Some(_)) => {
+                consecutive_errors = 0;
+                summary.torrents_grabbed += 1;
+            }
+            Ok(None) => {
+                consecutive_errors = 0;
+            }
+            Err(err) => {
+                consecutive_errors += 1;
+                warn!(
+                    movie_id = movie.id,
+                    title = %movie.title,
+                    error = %err,
+                    "Failed to auto-grab monitored movie"
+                );
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+pub async fn run_full_monitor_cycle(state: &AppState) -> anyhow::Result<FullMonitorCycleSummary> {
+    let today = Utc::now().date_naive();
+    let tv = run_tv_monitor_cycle_at(state, today).await?;
+    let movies_refreshed = refresh_movie_metadata_once(state).await?;
+    let movies = search_wanted_movies_at(state, today).await?;
+    Ok(FullMonitorCycleSummary {
+        tv,
+        movies_refreshed,
+        movies,
+    })
 }

@@ -13,6 +13,7 @@ use crate::db::downloads::{self, Download};
 use crate::db::media::{UpsertEpisode, UpsertMovie, UpsertSeason, UpsertTvShow};
 use crate::db::{media, requests};
 use crate::integrations::tmdb::{MediaSummary, TmdbClient};
+use crate::services::scorer;
 
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mkv", "mp4", "avi", "m4v", "mov", "ts", "m2ts", "webm", "iso",
@@ -40,6 +41,10 @@ static RE_EP_ONLY: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+static RE_ABS_EP_DASH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\s[-–—]\s*0*(\d{1,4})(?:v\d)?(?:\s|\[|\(|\.|_|$)").unwrap());
+static RE_ABS_EP_BRACKET: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)[\[\(]0*(\d{1,4})(?:v\d)?[\]\)]").unwrap());
 
 #[derive(Debug, Clone, Default)]
 pub struct ImportSummary {
@@ -101,6 +106,333 @@ pub fn parse_season_episode(filename: &str) -> Option<(i32, i32)> {
         return Some((s, e));
     }
     None
+}
+
+fn is_likely_non_episode_number(n: i32) -> bool {
+    matches!(n, 0 | 264 | 265 | 480 | 576 | 720 | 1080 | 2160) || (1900..=2099).contains(&n)
+}
+
+/// Extracts an anime-style absolute episode number (e.g. `Show - 045 [1080p].mkv`,
+/// `[SubGroup] Show - 12v2.mkv`, `Show Episode 34.mkv`) when no `SxxExx` tag is present.
+pub fn parse_absolute_episode_number(filename: &str) -> Option<i32> {
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(filename);
+
+    if let Some(caps) = RE_EP_ONLY.captures(stem)
+        && let Ok(n) = caps[1].parse::<i32>()
+        && !is_likely_non_episode_number(n)
+    {
+        return Some(n);
+    }
+    if let Some(caps) = RE_ABS_EP_DASH.captures(stem)
+        && let Ok(n) = caps[1].parse::<i32>()
+        && !is_likely_non_episode_number(n)
+    {
+        return Some(n);
+    }
+    for caps in RE_ABS_EP_BRACKET.captures_iter(stem) {
+        if let Ok(n) = caps[1].parse::<i32>()
+            && !is_likely_non_episode_number(n)
+        {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// Maps a 1-based absolute episode number onto `(season_number, episode_number)` across
+/// regular seasons (`season_number >= 1`) ordered in SQLite.
+pub fn resolve_absolute_episode(episodes: &[media::Episode], abs_num: i32) -> Option<(i32, i32)> {
+    if abs_num <= 0 {
+        return None;
+    }
+    let mut regular: Vec<&media::Episode> =
+        episodes.iter().filter(|e| e.season_number >= 1).collect();
+    regular.sort_by_key(|e| (e.season_number, e.episode_number));
+    regular
+        .get((abs_num - 1) as usize)
+        .map(|e| (e.season_number, e.episode_number))
+}
+
+#[derive(Debug, Clone)]
+pub struct ManualImportCandidate {
+    pub rel_path: String,
+    pub abs_path: PathBuf,
+    pub size_bytes: u64,
+    pub guessed_season: Option<i32>,
+    pub guessed_episode: Option<i32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ManualImportMapping {
+    pub rel_path: String,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+}
+
+pub fn list_download_video_candidates(
+    config: &MediaConfig,
+    download: &Download,
+    episodes: &[media::Episode],
+) -> anyhow::Result<Vec<ManualImportCandidate>> {
+    let Some(raw_content_path) = download.content_path.as_deref() else {
+        bail!(
+            "Download {} has no content_path reported by qBittorrent",
+            download.id
+        );
+    };
+    let source_path = map_download_path(config, raw_content_path);
+    if !source_path.exists() {
+        bail!(
+            "Download source path does not exist locally: {}",
+            source_path.display()
+        );
+    }
+
+    let videos = collect_video_files(&source_path, 0)?;
+    let fallback_se = match (download.season_number, download.episode_number) {
+        (Some(s), Some(e)) => Some((s, e)),
+        _ => None,
+    };
+
+    let mut out = Vec::with_capacity(videos.len());
+    for video in videos {
+        let rel = if source_path.is_file() {
+            video
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            video
+                .strip_prefix(&source_path)
+                .unwrap_or(&video)
+                .to_string_lossy()
+                .to_string()
+        };
+        let fname = video
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let guessed = if download.media_type == "tv" {
+            parse_season_episode(fname)
+                .or_else(|| {
+                    parse_absolute_episode_number(fname)
+                        .and_then(|abs| resolve_absolute_episode(episodes, abs))
+                })
+                .or(fallback_se)
+        } else {
+            None
+        };
+        let size_bytes = fs::metadata(&video).map(|m| m.len()).unwrap_or(0);
+        out.push(ManualImportCandidate {
+            rel_path: rel,
+            abs_path: video,
+            size_bytes,
+            guessed_season: guessed.map(|(s, _)| s),
+            guessed_episode: guessed.map(|(_, e)| e),
+        });
+    }
+    out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok(out)
+}
+
+fn resolve_confined_source_file(source_path: &Path, rel_path: &str) -> anyhow::Result<PathBuf> {
+    let source_canon = fs::canonicalize(source_path)
+        .with_context(|| format!("failed to canonicalize {}", source_path.display()))?;
+    let candidate = if source_path.is_file() {
+        source_path.to_path_buf()
+    } else {
+        source_path.join(rel_path)
+    };
+    let cand_canon = fs::canonicalize(&candidate)
+        .with_context(|| format!("mapped file not found: {}", candidate.display()))?;
+    if source_canon.is_file() {
+        if cand_canon != source_canon {
+            bail!("mapped file does not match download source file");
+        }
+    } else if !cand_canon.starts_with(&source_canon) {
+        bail!("mapped file escapes download directory");
+    }
+    Ok(cand_canon)
+}
+
+fn remove_superseded_library_file(library_root: &Path, old_path: Option<&str>, new_dest: &Path) {
+    let Some(old_str) = old_path else {
+        return;
+    };
+    let old = PathBuf::from(old_str);
+    if old == new_dest || !old.exists() {
+        return;
+    }
+    if let (Ok(root_canon), Ok(old_canon)) =
+        (fs::canonicalize(library_root), fs::canonicalize(&old))
+        && old_canon.starts_with(&root_canon)
+        && let Err(err) = fs::remove_file(&old_canon)
+    {
+        warn!(path = %old_canon.display(), error = %err, "Failed to remove superseded library file on upgrade");
+    }
+}
+
+pub async fn import_download_manual(
+    pool: &SqlitePool,
+    config: &MediaConfig,
+    download: &Download,
+    mappings: &[ManualImportMapping],
+) -> anyhow::Result<ImportSummary> {
+    if mappings.is_empty() {
+        bail!("Select at least one video file to import");
+    }
+    let Some(raw_content_path) = download.content_path.as_deref() else {
+        bail!(
+            "Download {} has no content_path reported by qBittorrent",
+            download.id
+        );
+    };
+    let source_path = map_download_path(config, raw_content_path);
+    if !source_path.exists() {
+        bail!(
+            "Download source path does not exist locally: {}",
+            source_path.display()
+        );
+    }
+
+    downloads::update_status(pool, download.id, "importing", None).await?;
+    let quality_label = download
+        .quality_label
+        .clone()
+        .or_else(|| scorer::parse_quality_label(&download.title));
+
+    let res: anyhow::Result<ImportSummary> = if download.media_type == "movie" {
+        let movie_id = download
+            .movie_id
+            .context("movie download is missing movie_id")?;
+        let movie = media::find_movie_by_id(pool, movie_id)
+            .await?
+            .context("movie record not found in database")?;
+        let first = &mappings[0];
+        let src = resolve_confined_source_file(&source_path, &first.rel_path)?;
+        let folder_name = match movie.year {
+            Some(y) => format!("{} ({y})", sanitize_filename(&movie.title)),
+            None => sanitize_filename(&movie.title),
+        };
+        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("mkv");
+        let dest_dir = config.movie_directory.join(&folder_name);
+        let dest_file = dest_dir.join(format!("{folder_name}.{ext}"));
+        place_file(&src, &dest_file, config.import_mode)?;
+        import_companion_subtitles(&src, &dest_dir, &folder_name, config.import_mode);
+        remove_superseded_library_file(
+            &config.movie_directory,
+            movie.file_path.as_deref(),
+            &dest_file,
+        );
+
+        let dest_str = dest_file.to_string_lossy().to_string();
+        let file_quality = quality_label.or_else(|| {
+            src.file_name()
+                .and_then(|n| n.to_str())
+                .and_then(scorer::parse_quality_label)
+        });
+        media::update_movie_status(pool, movie.id, "available", Some(&dest_str)).await?;
+        media::update_movie_quality(
+            pool,
+            movie.id,
+            file_quality.as_deref(),
+            download.quality_score,
+        )
+        .await?;
+        requests::sync_movie_requests_status(pool, movie.id, "available").await?;
+
+        Ok(ImportSummary {
+            files_imported: 1,
+            destination_paths: vec![dest_file],
+        })
+    } else {
+        let tv_show_id = download
+            .tv_show_id
+            .context("TV download is missing tv_show_id")?;
+        let show = media::find_tv_show_by_id(pool, tv_show_id)
+            .await?
+            .context("TV show record not found in database")?;
+        let episodes = media::list_episodes(pool, show.id).await?;
+        let show_folder = match show.year {
+            Some(y) => format!("{} ({y})", sanitize_filename(&show.title)),
+            None => sanitize_filename(&show.title),
+        };
+        let clean_show_title = sanitize_filename(&show.title);
+        let mut summary = ImportSummary::default();
+
+        for m in mappings {
+            let (Some(season_num), Some(ep_num)) = (m.season_number, m.episode_number) else {
+                continue;
+            };
+            let src = resolve_confined_source_file(&source_path, &m.rel_path)?;
+            let existing_ep = episodes
+                .iter()
+                .find(|e| e.season_number == season_num && e.episode_number == ep_num);
+            let ep_title = existing_ep
+                .map(|e| sanitize_filename(&e.title))
+                .filter(|t| !t.is_empty());
+            let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("mkv");
+            let season_dir = config
+                .tv_directory
+                .join(&show_folder)
+                .join(format!("Season {:02}", season_num));
+            let stem = match ep_title {
+                Some(t) => format!("{clean_show_title} - S{season_num:02}E{ep_num:02} - {t}"),
+                None => format!("{clean_show_title} - S{season_num:02}E{ep_num:02}"),
+            };
+            let dest_file = season_dir.join(format!("{stem}.{ext}"));
+            place_file(&src, &dest_file, config.import_mode)?;
+            import_companion_subtitles(&src, &season_dir, &stem, config.import_mode);
+            if let Some(ep_row) = existing_ep {
+                remove_superseded_library_file(
+                    &config.tv_directory,
+                    ep_row.file_path.as_deref(),
+                    &dest_file,
+                );
+            }
+            let dest_str = dest_file.to_string_lossy().to_string();
+            let file_quality = quality_label.clone().or_else(|| {
+                src.file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(scorer::parse_quality_label)
+            });
+            media::mark_episode_available_with_quality(
+                pool,
+                show.id,
+                season_num,
+                ep_num,
+                &dest_str,
+                file_quality.as_deref(),
+                download.quality_score,
+            )
+            .await?;
+            summary.files_imported += 1;
+            summary.destination_paths.push(dest_file);
+        }
+
+        if summary.files_imported == 0 {
+            bail!("No valid season/episode mappings were provided");
+        }
+        media::recompute_tv_show_statuses(pool, show.id).await?;
+        requests::sync_tv_requests_status(pool, show.id).await?;
+        Ok(summary)
+    };
+
+    match res {
+        Ok(summary) => {
+            downloads::update_status(pool, download.id, "imported", None).await?;
+            Ok(summary)
+        }
+        Err(err) => {
+            let _ =
+                downloads::update_status(pool, download.id, "failed", Some(&err.to_string())).await;
+            Err(err)
+        }
+    }
 }
 
 pub async fn import_download(
@@ -186,9 +518,31 @@ async fn import_movie(
 
     place_file(&main_video, &dest_file, config.import_mode)?;
     import_companion_subtitles(&main_video, &dest_dir, &folder_name, config.import_mode);
+    remove_superseded_library_file(
+        &config.movie_directory,
+        movie.file_path.as_deref(),
+        &dest_file,
+    );
 
     let dest_str = dest_file.to_string_lossy().to_string();
+    let quality_label = download
+        .quality_label
+        .clone()
+        .or_else(|| scorer::parse_quality_label(&download.title))
+        .or_else(|| {
+            main_video
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(scorer::parse_quality_label)
+        });
     media::update_movie_status(pool, movie.id, "available", Some(&dest_str)).await?;
+    media::update_movie_quality(
+        pool,
+        movie.id,
+        quality_label.as_deref(),
+        download.quality_score,
+    )
+    .await?;
     requests::sync_movie_requests_status(pool, movie.id, "available").await?;
 
     info!(movie = %movie.title, dest = %dest_file.display(), "Imported movie");
@@ -236,16 +590,22 @@ async fn import_tv(
             (Some(s), Some(e)) => Some((s, e)),
             _ => None,
         };
-        let parsed = parse_season_episode(fname).or(fallback_se);
+        let parsed = parse_season_episode(fname)
+            .or_else(|| {
+                parse_absolute_episode_number(fname)
+                    .and_then(|abs| resolve_absolute_episode(&episodes, abs))
+            })
+            .or(fallback_se);
 
         let Some((season_num, ep_num)) = parsed else {
-            warn!(file = %video.display(), "skipping TV video file without recognizable SxxExx pattern");
+            warn!(file = %video.display(), "skipping TV video file without recognizable SxxExx or absolute episode pattern");
             continue;
         };
 
-        let ep_title = episodes
+        let existing_ep = episodes
             .iter()
-            .find(|e| e.season_number == season_num && e.episode_number == ep_num)
+            .find(|e| e.season_number == season_num && e.episode_number == ep_num);
+        let ep_title = existing_ep
             .map(|e| sanitize_filename(&e.title))
             .filter(|t| !t.is_empty());
 
@@ -263,9 +623,30 @@ async fn import_tv(
 
         place_file(&video, &dest_file, config.import_mode)?;
         import_companion_subtitles(&video, &season_dir, &stem, config.import_mode);
+        if let Some(ep_row) = existing_ep {
+            remove_superseded_library_file(
+                &config.tv_directory,
+                ep_row.file_path.as_deref(),
+                &dest_file,
+            );
+        }
 
         let dest_str = dest_file.to_string_lossy().to_string();
-        media::mark_episode_available(pool, show.id, season_num, ep_num, &dest_str).await?;
+        let quality_label = download
+            .quality_label
+            .clone()
+            .or_else(|| scorer::parse_quality_label(&download.title))
+            .or_else(|| scorer::parse_quality_label(fname));
+        media::mark_episode_available_with_quality(
+            pool,
+            show.id,
+            season_num,
+            ep_num,
+            &dest_str,
+            quality_label.as_deref(),
+            download.quality_score,
+        )
+        .await?;
 
         summary.files_imported += 1;
         summary.destination_paths.push(dest_file);
@@ -611,8 +992,22 @@ pub async fn scan_libraries_with_tmdb(
 
             let path_str = main_video.to_string_lossy().to_string();
             let was_available = movie.status == "available";
+            let scanned_quality = main_video
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(scorer::parse_quality_label)
+                .or_else(|| scorer::parse_quality_label(raw_name));
             if !was_available || movie.file_path.as_deref() != Some(path_str.as_str()) {
                 media::update_movie_status(pool, movie.id, "available", Some(&path_str)).await?;
+                if movie.quality_label.is_none() && scanned_quality.is_some() {
+                    let _ = media::update_movie_quality(
+                        pool,
+                        movie.id,
+                        scanned_quality.as_deref(),
+                        None,
+                    )
+                    .await;
+                }
                 requests::sync_movie_requests_status(pool, movie.id, "available").await?;
                 if let Some(entry) = existing_movies.iter_mut().find(|m| m.id == movie.id) {
                     entry.status = "available".to_string();

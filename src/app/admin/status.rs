@@ -418,6 +418,18 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         </div>
                         <div>
                             <dt class="text-xs text-zinc-500">
+                                (t!(admin_status_quality_profiles))
+                            </dt>
+                            <dd class="mt-0.5 font-mono text-xs text-zinc-200">
+                                if cfg.indexers.quality_profiles.is_empty() {
+                                    (t!(quality_profile_default))
+                                } else {
+                                    (cfg.indexers.profile_names().join(", "))
+                                }
+                            </dd>
+                        </div>
+                        <div>
+                            <dt class="text-xs text-zinc-500">
                                 (t!(admin_status_tv_monitor_config))
                             </dt>
                             <dd class="mt-0.5 font-mono text-xs text-zinc-200">
@@ -483,13 +495,14 @@ pub async fn run_tv_monitor(cx: &Cx) -> Result<SeeOther> {
     let state: &AppState = context(cx);
     let base = href!(page).resolve(cx);
 
-    match monitor::run_tv_monitor_cycle(state).await {
+    match monitor::run_full_monitor_cycle(state).await {
         Ok(summary) => {
             set_flash(
                 cx,
-                FlashMessage::success(FlashText::AdminTvMonitorDone {
-                    discovered: summary.metadata.episodes_discovered,
-                    grabbed: summary.search.torrents_grabbed,
+                FlashMessage::success(FlashText::AdminMonitorAllDone {
+                    discovered: summary.tv.metadata.episodes_discovered,
+                    tv_grabbed: summary.tv.search.torrents_grabbed,
+                    movie_grabbed: summary.movies.torrents_grabbed,
                 }),
             );
             Ok(see_other(base))

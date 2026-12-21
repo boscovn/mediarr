@@ -46,11 +46,23 @@ pub enum FlashText {
     OidcDisabled,
     OidcInvalidCallback,
     OidcMissingCode,
-    OidcDenied { detail: String },
-    OidcLoginError { detail: String },
-    OidcFailed { detail: String },
-    LibraryScanDone { movies: usize, episodes: usize },
-    LibraryItemRemoved { title: String, files_deleted: usize },
+    OidcDenied {
+        detail: String,
+    },
+    OidcLoginError {
+        detail: String,
+    },
+    OidcFailed {
+        detail: String,
+    },
+    LibraryScanDone {
+        movies: usize,
+        episodes: usize,
+    },
+    LibraryItemRemoved {
+        title: String,
+        files_deleted: usize,
+    },
     LangOverrideSaved,
     LangOverrideReset,
     MovieReqDownloading,
@@ -61,31 +73,76 @@ pub enum FlashText {
     TvReqDownloading,
     TvReqApproved,
     TvReqPending,
-    TvTrackedAll { title: String },
-    TvTrackedFuture { title: String },
-    TvUntracked { title: String },
-    TvSeasonMonitored { season: i32 },
-    TvSeasonUnmonitored { season: i32 },
-    TvEpisodeMonitored { code: String },
-    TvEpisodeUnmonitored { code: String },
-    TvSearchMissingDone { searched: usize, grabbed: usize },
+    TvTrackedAll {
+        title: String,
+    },
+    TvTrackedFuture {
+        title: String,
+    },
+    TvUntracked {
+        title: String,
+    },
+    TvSeasonMonitored {
+        season: i32,
+    },
+    TvSeasonUnmonitored {
+        season: i32,
+    },
+    TvEpisodeMonitored {
+        code: String,
+    },
+    TvEpisodeUnmonitored {
+        code: String,
+    },
+    TvSearchMissingDone {
+        searched: usize,
+        grabbed: usize,
+    },
     TvSearchMissingNone,
-    GrabSent { title: String },
+    GrabSent {
+        title: String,
+    },
     RequestsApproved,
     RequestsDeclined,
     RequestsRemoved,
     ActivitySynced,
     ActivityNotFound,
-    ActivityImported { count: usize },
+    ActivityImported {
+        count: usize,
+    },
     ActivityRemoved,
-    AdminUserCreated { username: String },
+    ActivityBlocklistedGrabbed {
+        title: String,
+    },
+    ActivityBlocklistedNone,
+    ActivityUnblocked,
+    QualityProfileSaved,
+    MovieMonitored {
+        title: String,
+    },
+    MovieUnmonitored {
+        title: String,
+    },
+    AdminUserCreated {
+        username: String,
+    },
     AdminUserUpdated,
     AdminCannotDeleteSelf,
     AdminUserDeleted,
     AdminNtfyTestSent,
     AdminJellyfinRefreshed,
-    AdminTvMonitorDone { discovered: usize, grabbed: usize },
-    Raw { message: String },
+    AdminTvMonitorDone {
+        discovered: usize,
+        grabbed: usize,
+    },
+    AdminMonitorAllDone {
+        discovered: usize,
+        tv_grabbed: usize,
+        movie_grabbed: usize,
+    },
+    Raw {
+        message: String,
+    },
 }
 
 impl FlashText {
@@ -214,6 +271,22 @@ impl FlashText {
                 .resolve(cx)
                 .into_owned(),
             Self::ActivityRemoved => t!(activity_msg_removed).resolve(cx).into_owned(),
+            Self::ActivityBlocklistedGrabbed { title } => {
+                t!(activity_msg_blocklisted_grabbed, title: title.as_str())
+                    .resolve(cx)
+                    .into_owned()
+            }
+            Self::ActivityBlocklistedNone => {
+                t!(activity_msg_blocklisted_none).resolve(cx).into_owned()
+            }
+            Self::ActivityUnblocked => t!(activity_msg_unblocked).resolve(cx).into_owned(),
+            Self::QualityProfileSaved => t!(quality_profile_saved).resolve(cx).into_owned(),
+            Self::MovieMonitored { title } => t!(movie_monitored_flash, title: title.as_str())
+                .resolve(cx)
+                .into_owned(),
+            Self::MovieUnmonitored { title } => t!(movie_unmonitored_flash, title: title.as_str())
+                .resolve(cx)
+                .into_owned(),
             Self::AdminUserCreated { username } => {
                 t!(admin_users_created, username: username.as_str())
                     .resolve(cx)
@@ -235,6 +308,18 @@ impl FlashText {
                 admin_status_tv_monitor_done,
                 discovered: *discovered,
                 grabbed: *grabbed,
+            )
+            .resolve(cx)
+            .into_owned(),
+            Self::AdminMonitorAllDone {
+                discovered,
+                tv_grabbed,
+                movie_grabbed,
+            } => t!(
+                admin_status_monitor_all_done,
+                discovered: *discovered,
+                tv_grabbed: *tv_grabbed,
+                movie_grabbed: *movie_grabbed,
             )
             .resolve(cx)
             .into_owned(),

@@ -76,6 +76,12 @@ discover_tmdb_missing = No se ha configurado la clave API de TMDB. Añade tu cla
 search_tmdb_missing = Configura [metadata.tmdb].api_key en config.toml para buscar.
 search_results_for = Resultados de búsqueda para «{ $query }»
 search_clear = Limpiar
+search_close = Cerrar
+search_searching = Buscando en TMDB...
+search_prompt_hint = Escribe al menos 2 caracteres para buscar películas y series en TMDB.
+search_hint_navigate = Navegar
+search_hint_open = Abrir
+search_hint_close = Cerrar
 search_no_results = Ninguna película o serie coincide con tu búsqueda.
 
 # Auth (Login & Register)
@@ -377,3 +383,75 @@ tv_episode_monitored_flash = Monitorizando { $code }. Se buscará en segundo pla
 tv_episode_unmonitored_flash = Se dejó de monitorizar { $code }.
 tv_search_missing_done = Se buscaron { $searched } episodio(s) pendientes; { $grabbed } torrent(s) descargado(s).
 tv_search_missing_none = No hay episodios emitidos pendientes de búsqueda ahora mismo.
+
+# Discover tabs & recommendations
+discover_tab_trending = Tendencias
+discover_tab_popular = Populares
+discover_tab_upcoming = Próximos
+discover_tab_top_rated = Mejor valorados
+discover_popular_movies = Películas populares
+discover_popular_tv = Series populares
+discover_upcoming_movies = Próximos estrenos
+discover_on_the_air_tv = Series en emisión
+discover_top_rated_movies = Películas mejor valoradas
+discover_top_rated_tv = Series mejor valoradas
+detail_recommendations = Títulos similares recomendados
+
+# Library / Movies / TV filter, sort & pagination
+filter_title_placeholder = Filtrar por título...
+sort_recent = Actualizados recientemente
+sort_title = Título (A–Z)
+sort_year_desc = Año (más reciente)
+sort_year_asc = Año (más antiguo)
+filter_apply = Aplicar
+pagination_prev = Anterior
+pagination_next = Siguiente
+pagination_page = Página { $page } de { $total }
+
+# Calendar
+title_calendar = Calendario — Mediarr
+nav_calendar = Calendario
+calendar_subtitle = Próximos estrenos y emisiones recientes de películas y episodios monitorizados.
+calendar_empty = No hay estrenos o emisiones programadas en los próximos 45 días.
+calendar_today = Hoy
+calendar_window_hint = Mostrando últimos 7 días y próximos 45 días
+
+# Activity live, blocklist & manual import
+activity_live_badge = En vivo
+activity_blocklist_retry = Bloquear y reintentar
+activity_manual_import = Importación manual
+activity_blocklist_heading = Lanzamientos bloqueados
+activity_blocklist_empty = No hay lanzamientos bloqueados.
+activity_blocklist_remove = Desbloquear
+activity_msg_blocklisted_grabbed = Lanzamiento bloqueado y reemplazo «{ $title }» enviado a qBittorrent.
+activity_msg_blocklisted_none = Lanzamiento bloqueado; no se encontró ningún reemplazo válido ahora mismo.
+activity_msg_unblocked = Lanzamiento eliminado de la lista de bloqueo.
+manual_import_title = Importación manual
+manual_import_subtitle = Asigna los archivos de vídeo descargados a la película o episodios exactos antes de importarlos.
+manual_import_back = Volver a Actividad
+manual_import_col_file = Archivo
+manual_import_col_size = Tamaño
+manual_import_col_season = Temporada
+manual_import_col_episode = Episodio
+manual_import_col_include = Importar
+manual_import_submit = Importar archivos seleccionados
+manual_import_no_files = No se encontraron archivos de vídeo en esta ruta de descarga.
+manual_import_skip = Omitir
+
+# Quality profiles, badges, movie monitoring & release filter
+quality_panel_title = Perfil de calidad
+quality_panel_hint = Selecciona un perfil de calidad de config.toml para este título.
+quality_profile_default = Predeterminado global
+quality_profile_save = Guardar perfil
+quality_profile_saved = Perfil de calidad actualizado.
+quality_current_label = Calidad: { $quality }
+movie_monitor_on = Monitorizar película
+movie_monitor_off = Monitorizando
+movie_monitored_flash = Monitorizando «{ $title }». Mediarr buscará automáticamente tras su estreno.
+movie_unmonitored_flash = Se dejó de monitorizar «{ $title }».
+releases_blocklisted = Bloqueado
+releases_filter_placeholder = Filtrar lanzamientos (p. ej. 2160p, HEVC, Dual)...
+releases_hide_rejected = Ocultar rechazados
+releases_filter_all = Todos
+admin_status_quality_profiles = Perfiles de calidad
+admin_status_monitor_all_done = Monitor finalizado: { $discovered } ep(s) nuevo(s), { $tv_grabbed } serie(s) y { $movie_grabbed } película(s) descargada(s).

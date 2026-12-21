@@ -1,4 +1,6 @@
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use reqwest::{Client, StatusCode};
@@ -7,6 +9,58 @@ use serde::de::DeserializeOwned;
 
 use crate::config::TmdbConfig;
 use crate::integrations::HealthStatus;
+
+const CACHE_TTL_DISCOVER: Duration = Duration::from_secs(20 * 60);
+const CACHE_TTL_DETAILS: Duration = Duration::from_secs(10 * 60);
+const CACHE_TTL_RECOMMENDATIONS: Duration = Duration::from_secs(15 * 60);
+const CACHE_TTL_SEARCH: Duration = Duration::from_secs(3 * 60);
+const MAX_CACHE_ENTRIES: usize = 256;
+
+#[derive(Debug, Clone)]
+struct CacheEntry<T> {
+    value: T,
+    expires_at: Instant,
+}
+
+#[derive(Debug, Default)]
+struct TmdbCache {
+    lists: HashMap<String, CacheEntry<Vec<MediaSummary>>>,
+    movies: HashMap<i64, CacheEntry<MovieDetails>>,
+    tv: HashMap<i64, CacheEntry<TvDetails>>,
+    seasons: HashMap<(i64, i32), CacheEntry<TvSeasonDetails>>,
+}
+
+fn cache_get<K: Eq + std::hash::Hash, V: Clone>(
+    map: &HashMap<K, CacheEntry<V>>,
+    key: &K,
+) -> Option<V> {
+    let now = Instant::now();
+    map.get(key)
+        .filter(|entry| entry.expires_at > now)
+        .map(|entry| entry.value.clone())
+}
+
+fn cache_put<K: Eq + std::hash::Hash, V>(
+    map: &mut HashMap<K, CacheEntry<V>>,
+    key: K,
+    value: V,
+    ttl: Duration,
+) {
+    let now = Instant::now();
+    if map.len() >= MAX_CACHE_ENTRIES {
+        map.retain(|_, entry| entry.expires_at > now);
+        if map.len() >= MAX_CACHE_ENTRIES {
+            map.clear();
+        }
+    }
+    map.insert(
+        key,
+        CacheEntry {
+            value,
+            expires_at: now + ttl,
+        },
+    );
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum TmdbError {
@@ -49,6 +103,7 @@ fn map_reqwest_error(err: &reqwest::Error) -> TmdbError {
 pub struct TmdbClient {
     http: Client,
     config: TmdbConfig,
+    cache: Arc<RwLock<TmdbCache>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,7 +290,20 @@ impl TmdbClient {
             .user_agent("mediarr/0.1")
             .build()
             .context("failed to build TMDB HTTP client")?;
-        Ok(Self { http, config })
+        Ok(Self {
+            http,
+            config,
+            cache: Arc::new(RwLock::new(TmdbCache::default())),
+        })
+    }
+
+    pub fn clear_cache(&self) {
+        if let Ok(mut guard) = self.cache.write() {
+            guard.lists.clear();
+            guard.movies.clear();
+            guard.tv.clear();
+            guard.seasons.clear();
+        }
     }
 
     pub fn is_configured(&self) -> bool {
@@ -322,42 +390,139 @@ impl TmdbClient {
         })
     }
 
-    pub async fn trending_movies(&self) -> anyhow::Result<Vec<MediaSummary>> {
-        let resp: PagedResponse<RawMultiItem> = self.get_json("/trending/movie/week", &[]).await?;
-        Ok(resp
+    async fn cached_list(
+        &self,
+        cache_key: String,
+        ttl: Duration,
+        endpoint: &str,
+        extra_params: &[(&str, String)],
+        forced_kind: Option<MediaKind>,
+    ) -> anyhow::Result<Vec<MediaSummary>> {
+        if let Ok(guard) = self.cache.read()
+            && let Some(hit) = cache_get(&guard.lists, &cache_key)
+        {
+            return Ok(hit);
+        }
+        let resp: PagedResponse<RawMultiItem> = self.get_json(endpoint, extra_params).await?;
+        let items: Vec<MediaSummary> = resp
             .results
             .into_iter()
-            .map(|item| map_item(item, Some(MediaKind::Movie)))
-            .collect::<Option<Vec<_>>>()
-            .unwrap_or_default())
+            .filter_map(|item| map_item(item, forced_kind.clone()))
+            .collect();
+        if let Ok(mut guard) = self.cache.write() {
+            cache_put(&mut guard.lists, cache_key, items.clone(), ttl);
+        }
+        Ok(items)
+    }
+
+    pub async fn trending_movies(&self) -> anyhow::Result<Vec<MediaSummary>> {
+        self.cached_list(
+            "trending_movies".to_string(),
+            CACHE_TTL_DISCOVER,
+            "/trending/movie/week",
+            &[],
+            Some(MediaKind::Movie),
+        )
+        .await
     }
 
     pub async fn trending_tv(&self) -> anyhow::Result<Vec<MediaSummary>> {
-        let resp: PagedResponse<RawMultiItem> = self.get_json("/trending/tv/week", &[]).await?;
-        Ok(resp
-            .results
-            .into_iter()
-            .map(|item| map_item(item, Some(MediaKind::Tv)))
-            .collect::<Option<Vec<_>>>()
-            .unwrap_or_default())
+        self.cached_list(
+            "trending_tv".to_string(),
+            CACHE_TTL_DISCOVER,
+            "/trending/tv/week",
+            &[],
+            Some(MediaKind::Tv),
+        )
+        .await
     }
 
     pub async fn popular_movies(&self) -> anyhow::Result<Vec<MediaSummary>> {
-        let resp: PagedResponse<RawMultiItem> = self.get_json("/movie/popular", &[]).await?;
-        Ok(resp
-            .results
-            .into_iter()
-            .filter_map(|item| map_item(item, Some(MediaKind::Movie)))
-            .collect())
+        self.cached_list(
+            "popular_movies".to_string(),
+            CACHE_TTL_DISCOVER,
+            "/movie/popular",
+            &[],
+            Some(MediaKind::Movie),
+        )
+        .await
     }
 
     pub async fn popular_tv(&self) -> anyhow::Result<Vec<MediaSummary>> {
-        let resp: PagedResponse<RawMultiItem> = self.get_json("/tv/popular", &[]).await?;
-        Ok(resp
-            .results
-            .into_iter()
-            .filter_map(|item| map_item(item, Some(MediaKind::Tv)))
-            .collect())
+        self.cached_list(
+            "popular_tv".to_string(),
+            CACHE_TTL_DISCOVER,
+            "/tv/popular",
+            &[],
+            Some(MediaKind::Tv),
+        )
+        .await
+    }
+
+    pub async fn upcoming_movies(&self) -> anyhow::Result<Vec<MediaSummary>> {
+        self.cached_list(
+            "upcoming_movies".to_string(),
+            CACHE_TTL_DISCOVER,
+            "/movie/upcoming",
+            &[],
+            Some(MediaKind::Movie),
+        )
+        .await
+    }
+
+    pub async fn top_rated_movies(&self) -> anyhow::Result<Vec<MediaSummary>> {
+        self.cached_list(
+            "top_rated_movies".to_string(),
+            CACHE_TTL_DISCOVER,
+            "/movie/top_rated",
+            &[],
+            Some(MediaKind::Movie),
+        )
+        .await
+    }
+
+    pub async fn on_the_air_tv(&self) -> anyhow::Result<Vec<MediaSummary>> {
+        self.cached_list(
+            "on_the_air_tv".to_string(),
+            CACHE_TTL_DISCOVER,
+            "/tv/on_the_air",
+            &[],
+            Some(MediaKind::Tv),
+        )
+        .await
+    }
+
+    pub async fn top_rated_tv(&self) -> anyhow::Result<Vec<MediaSummary>> {
+        self.cached_list(
+            "top_rated_tv".to_string(),
+            CACHE_TTL_DISCOVER,
+            "/tv/top_rated",
+            &[],
+            Some(MediaKind::Tv),
+        )
+        .await
+    }
+
+    pub async fn movie_recommendations(&self, tmdb_id: i64) -> anyhow::Result<Vec<MediaSummary>> {
+        self.cached_list(
+            format!("movie_recs:{tmdb_id}"),
+            CACHE_TTL_RECOMMENDATIONS,
+            &format!("/movie/{tmdb_id}/recommendations"),
+            &[],
+            Some(MediaKind::Movie),
+        )
+        .await
+    }
+
+    pub async fn tv_recommendations(&self, tmdb_id: i64) -> anyhow::Result<Vec<MediaSummary>> {
+        self.cached_list(
+            format!("tv_recs:{tmdb_id}"),
+            CACHE_TTL_RECOMMENDATIONS,
+            &format!("/tv/{tmdb_id}/recommendations"),
+            &[],
+            Some(MediaKind::Tv),
+        )
+        .await
     }
 
     pub async fn search_multi(&self, query: &str) -> anyhow::Result<Vec<MediaSummary>> {
@@ -365,21 +530,17 @@ impl TmdbClient {
         if trimmed.is_empty() {
             return Ok(Vec::new());
         }
-        let resp: PagedResponse<RawMultiItem> = self
-            .get_json(
-                "/search/multi",
-                &[
-                    ("query", trimmed.to_string()),
-                    ("include_adult", "false".to_string()),
-                ],
-            )
-            .await?;
-
-        Ok(resp
-            .results
-            .into_iter()
-            .filter_map(|item| map_item(item, None))
-            .collect())
+        self.cached_list(
+            format!("search_multi:{}", trimmed.to_ascii_lowercase()),
+            CACHE_TTL_SEARCH,
+            "/search/multi",
+            &[
+                ("query", trimmed.to_string()),
+                ("include_adult", "false".to_string()),
+            ],
+            None,
+        )
+        .await
     }
 
     pub async fn search_movies(
@@ -398,13 +559,18 @@ impl TmdbClient {
         if let Some(y) = year {
             params.push(("year", y.to_string()));
         }
-        let resp: PagedResponse<RawMultiItem> = self.get_json("/search/movie", &params).await?;
-
-        Ok(resp
-            .results
-            .into_iter()
-            .filter_map(|item| map_item(item, Some(MediaKind::Movie)))
-            .collect())
+        self.cached_list(
+            format!(
+                "search_movies:{}:{}",
+                trimmed.to_ascii_lowercase(),
+                year.map(|y| y.to_string()).unwrap_or_default()
+            ),
+            CACHE_TTL_SEARCH,
+            "/search/movie",
+            &params,
+            Some(MediaKind::Movie),
+        )
+        .await
     }
 
     pub async fn search_tv(
@@ -423,29 +589,67 @@ impl TmdbClient {
         if let Some(y) = year {
             params.push(("first_air_date_year", y.to_string()));
         }
-        let resp: PagedResponse<RawMultiItem> = self.get_json("/search/tv", &params).await?;
-
-        Ok(resp
-            .results
-            .into_iter()
-            .filter_map(|item| map_item(item, Some(MediaKind::Tv)))
-            .collect())
+        self.cached_list(
+            format!(
+                "search_tv:{}:{}",
+                trimmed.to_ascii_lowercase(),
+                year.map(|y| y.to_string()).unwrap_or_default()
+            ),
+            CACHE_TTL_SEARCH,
+            "/search/tv",
+            &params,
+            Some(MediaKind::Tv),
+        )
+        .await
     }
 
     pub async fn movie_details(&self, tmdb_id: i64) -> anyhow::Result<MovieDetails> {
-        self.get_json(
-            &format!("/movie/{tmdb_id}"),
-            &[("append_to_response", "external_ids".to_string())],
-        )
-        .await
+        if let Ok(guard) = self.cache.read()
+            && let Some(hit) = cache_get(&guard.movies, &tmdb_id)
+        {
+            return Ok(hit);
+        }
+        self.movie_details_fresh(tmdb_id).await
+    }
+
+    pub async fn movie_details_fresh(&self, tmdb_id: i64) -> anyhow::Result<MovieDetails> {
+        let details: MovieDetails = self
+            .get_json(
+                &format!("/movie/{tmdb_id}"),
+                &[("append_to_response", "external_ids".to_string())],
+            )
+            .await?;
+        if let Ok(mut guard) = self.cache.write() {
+            cache_put(
+                &mut guard.movies,
+                tmdb_id,
+                details.clone(),
+                CACHE_TTL_DETAILS,
+            );
+        }
+        Ok(details)
     }
 
     pub async fn tv_details(&self, tmdb_id: i64) -> anyhow::Result<TvDetails> {
-        self.get_json(
-            &format!("/tv/{tmdb_id}"),
-            &[("append_to_response", "external_ids".to_string())],
-        )
-        .await
+        if let Ok(guard) = self.cache.read()
+            && let Some(hit) = cache_get(&guard.tv, &tmdb_id)
+        {
+            return Ok(hit);
+        }
+        self.tv_details_fresh(tmdb_id).await
+    }
+
+    pub async fn tv_details_fresh(&self, tmdb_id: i64) -> anyhow::Result<TvDetails> {
+        let details: TvDetails = self
+            .get_json(
+                &format!("/tv/{tmdb_id}"),
+                &[("append_to_response", "external_ids".to_string())],
+            )
+            .await?;
+        if let Ok(mut guard) = self.cache.write() {
+            cache_put(&mut guard.tv, tmdb_id, details.clone(), CACHE_TTL_DETAILS);
+        }
+        Ok(details)
     }
 
     pub async fn season_details(
@@ -453,8 +657,28 @@ impl TmdbClient {
         tmdb_id: i64,
         season_number: i32,
     ) -> anyhow::Result<TvSeasonDetails> {
-        self.get_json(&format!("/tv/{tmdb_id}/season/{season_number}"), &[])
-            .await
+        let key = (tmdb_id, season_number);
+        if let Ok(guard) = self.cache.read()
+            && let Some(hit) = cache_get(&guard.seasons, &key)
+        {
+            return Ok(hit);
+        }
+        self.season_details_fresh(tmdb_id, season_number).await
+    }
+
+    pub async fn season_details_fresh(
+        &self,
+        tmdb_id: i64,
+        season_number: i32,
+    ) -> anyhow::Result<TvSeasonDetails> {
+        let key = (tmdb_id, season_number);
+        let details: TvSeasonDetails = self
+            .get_json(&format!("/tv/{tmdb_id}/season/{season_number}"), &[])
+            .await?;
+        if let Ok(mut guard) = self.cache.write() {
+            cache_put(&mut guard.seasons, key, details.clone(), CACHE_TTL_DETAILS);
+        }
+        Ok(details)
     }
 
     pub async fn health_check(&self) -> HealthStatus {

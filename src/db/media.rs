@@ -15,6 +15,10 @@ pub struct Movie {
     pub preferred_languages: Option<String>,
     pub prefer_dual_audio: Option<bool>,
     pub strict_languages: Option<bool>,
+    pub quality_profile: Option<String>,
+    pub quality_label: Option<String>,
+    pub quality_score: Option<i32>,
+    pub monitored: bool,
     pub overview: String,
     pub release_date: Option<String>,
     pub year: Option<i32>,
@@ -63,6 +67,7 @@ pub struct TvShow {
     pub preferred_languages: Option<String>,
     pub prefer_dual_audio: Option<bool>,
     pub strict_languages: Option<bool>,
+    pub quality_profile: Option<String>,
     pub overview: String,
     pub first_air_date: Option<String>,
     pub year: Option<i32>,
@@ -140,6 +145,22 @@ pub struct Episode {
     pub monitored: bool,
     pub status: String,
     pub file_path: Option<String>,
+    pub quality_label: Option<String>,
+    pub quality_score: Option<i32>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct CalendarEpisodeItem {
+    pub tv_show_id: i64,
+    pub tmdb_id: i64,
+    pub show_title: String,
+    pub poster_path: Option<String>,
+    pub season_number: i32,
+    pub episode_number: i32,
+    pub episode_title: String,
+    pub air_date: String,
+    pub status: String,
+    pub monitored: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -173,6 +194,7 @@ pub async fn upsert_movie(pool: &SqlitePool, input: &UpsertMovie) -> anyhow::Res
             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
          RETURNING id, tmdb_id, imdb_id, title, original_title, original_language,
                    preferred_languages, prefer_dual_audio, strict_languages,
+                   quality_profile, quality_label, quality_score, monitored,
                    overview, release_date, year, poster_path, backdrop_path,
                    runtime_minutes, status, file_path, created_at, updated_at",
     )
@@ -196,6 +218,7 @@ pub async fn find_movie_by_id(pool: &SqlitePool, id: i64) -> anyhow::Result<Opti
     let movie = sqlx::query_as::<_, Movie>(
         "SELECT id, tmdb_id, imdb_id, title, original_title, original_language,
                 preferred_languages, prefer_dual_audio, strict_languages,
+                quality_profile, quality_label, quality_score, monitored,
                 overview, release_date, year, poster_path, backdrop_path,
                 runtime_minutes, status, file_path, created_at, updated_at
          FROM movies WHERE id = ?",
@@ -210,6 +233,7 @@ pub async fn find_movie_by_tmdb(pool: &SqlitePool, tmdb_id: i64) -> anyhow::Resu
     let movie = sqlx::query_as::<_, Movie>(
         "SELECT id, tmdb_id, imdb_id, title, original_title, original_language,
                 preferred_languages, prefer_dual_audio, strict_languages,
+                quality_profile, quality_label, quality_score, monitored,
                 overview, release_date, year, poster_path, backdrop_path,
                 runtime_minutes, status, file_path, created_at, updated_at
          FROM movies WHERE tmdb_id = ?",
@@ -228,6 +252,7 @@ pub async fn list_movies(
         sqlx::query_as::<_, Movie>(
             "SELECT id, tmdb_id, imdb_id, title, original_title, original_language,
                     preferred_languages, prefer_dual_audio, strict_languages,
+                    quality_profile, quality_label, quality_score, monitored,
                     overview, release_date, year, poster_path, backdrop_path,
                     runtime_minutes, status, file_path, created_at, updated_at
              FROM movies WHERE status = ? ORDER BY updated_at DESC",
@@ -239,6 +264,7 @@ pub async fn list_movies(
         sqlx::query_as::<_, Movie>(
             "SELECT id, tmdb_id, imdb_id, title, original_title, original_language,
                     preferred_languages, prefer_dual_audio, strict_languages,
+                    quality_profile, quality_label, quality_score, monitored,
                     overview, release_date, year, poster_path, backdrop_path,
                     runtime_minutes, status, file_path, created_at, updated_at
              FROM movies ORDER BY updated_at DESC",
@@ -247,6 +273,80 @@ pub async fn list_movies(
         .await?
     };
     Ok(movies)
+}
+
+pub async fn list_monitored_movies(pool: &SqlitePool) -> anyhow::Result<Vec<Movie>> {
+    let movies = sqlx::query_as::<_, Movie>(
+        "SELECT id, tmdb_id, imdb_id, title, original_title, original_language,
+                preferred_languages, prefer_dual_audio, strict_languages,
+                quality_profile, quality_label, quality_score, monitored,
+                overview, release_date, year, poster_path, backdrop_path,
+                runtime_minutes, status, file_path, created_at, updated_at
+         FROM movies
+         WHERE monitored = 1
+         ORDER BY release_date ASC, updated_at DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(movies)
+}
+
+pub async fn set_movie_monitored(
+    pool: &SqlitePool,
+    movie_id: i64,
+    monitored: bool,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE movies
+         SET monitored = ?,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?",
+    )
+    .bind(monitored)
+    .bind(movie_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn update_movie_quality_profile(
+    pool: &SqlitePool,
+    movie_id: i64,
+    profile: Option<&str>,
+) -> anyhow::Result<()> {
+    let cleaned = profile.map(str::trim).filter(|s| !s.is_empty());
+    sqlx::query(
+        "UPDATE movies
+         SET quality_profile = ?,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?",
+    )
+    .bind(cleaned)
+    .bind(movie_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn update_movie_quality(
+    pool: &SqlitePool,
+    movie_id: i64,
+    quality_label: Option<&str>,
+    quality_score: Option<i32>,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE movies
+         SET quality_label = COALESCE(?, quality_label),
+             quality_score = COALESCE(?, quality_score),
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?",
+    )
+    .bind(quality_label)
+    .bind(quality_score)
+    .bind(movie_id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 pub async fn update_movie_language_override(
@@ -340,7 +440,7 @@ pub async fn upsert_tv_show(pool: &SqlitePool, input: &UpsertTvShow) -> anyhow::
             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
          RETURNING id, tmdb_id, imdb_id, title, original_name, original_language,
                    preferred_languages, prefer_dual_audio, strict_languages,
-                   overview, first_air_date, year, poster_path, backdrop_path,
+                   quality_profile, overview, first_air_date, year, poster_path, backdrop_path,
                    show_status, monitored, status, created_at, updated_at",
     )
     .bind(input.tmdb_id)
@@ -363,7 +463,7 @@ pub async fn find_tv_show_by_id(pool: &SqlitePool, id: i64) -> anyhow::Result<Op
     let show = sqlx::query_as::<_, TvShow>(
         "SELECT id, tmdb_id, imdb_id, title, original_name, original_language,
                 preferred_languages, prefer_dual_audio, strict_languages,
-                overview, first_air_date, year, poster_path, backdrop_path,
+                quality_profile, overview, first_air_date, year, poster_path, backdrop_path,
                 show_status, monitored, status, created_at, updated_at
          FROM tv_shows WHERE id = ?",
     )
@@ -380,7 +480,7 @@ pub async fn find_tv_show_by_tmdb(
     let show = sqlx::query_as::<_, TvShow>(
         "SELECT id, tmdb_id, imdb_id, title, original_name, original_language,
                 preferred_languages, prefer_dual_audio, strict_languages,
-                overview, first_air_date, year, poster_path, backdrop_path,
+                quality_profile, overview, first_air_date, year, poster_path, backdrop_path,
                 show_status, monitored, status, created_at, updated_at
          FROM tv_shows WHERE tmdb_id = ?",
     )
@@ -398,7 +498,7 @@ pub async fn list_tv_shows(
         sqlx::query_as::<_, TvShow>(
             "SELECT id, tmdb_id, imdb_id, title, original_name, original_language,
                     preferred_languages, prefer_dual_audio, strict_languages,
-                    overview, first_air_date, year, poster_path, backdrop_path,
+                    quality_profile, overview, first_air_date, year, poster_path, backdrop_path,
                     show_status, monitored, status, created_at, updated_at
              FROM tv_shows WHERE status = ? ORDER BY updated_at DESC",
         )
@@ -409,7 +509,7 @@ pub async fn list_tv_shows(
         sqlx::query_as::<_, TvShow>(
             "SELECT id, tmdb_id, imdb_id, title, original_name, original_language,
                     preferred_languages, prefer_dual_audio, strict_languages,
-                    overview, first_air_date, year, poster_path, backdrop_path,
+                    quality_profile, overview, first_air_date, year, poster_path, backdrop_path,
                     show_status, monitored, status, created_at, updated_at
              FROM tv_shows ORDER BY updated_at DESC",
         )
@@ -417,6 +517,25 @@ pub async fn list_tv_shows(
         .await?
     };
     Ok(shows)
+}
+
+pub async fn update_tv_show_quality_profile(
+    pool: &SqlitePool,
+    tv_show_id: i64,
+    profile: Option<&str>,
+) -> anyhow::Result<()> {
+    let cleaned = profile.map(str::trim).filter(|s| !s.is_empty());
+    sqlx::query(
+        "UPDATE tv_shows
+         SET quality_profile = ?,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?",
+    )
+    .bind(cleaned)
+    .bind(tv_show_id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 pub async fn update_tv_show_language_override(
@@ -515,7 +634,7 @@ pub async fn upsert_episode(pool: &SqlitePool, input: &UpsertEpisode) -> anyhow:
                 WHEN episodes.status = 'unmonitored' AND excluded.monitored = 1 THEN 'wanted'
                 ELSE episodes.status
             END
-         RETURNING id, tv_show_id, season_id, season_number, episode_number, title, overview, air_date, still_path, monitored, status, file_path",
+         RETURNING id, tv_show_id, season_id, season_number, episode_number, title, overview, air_date, still_path, monitored, status, file_path, quality_label, quality_score",
     )
     .bind(input.tv_show_id)
     .bind(input.season_id)
@@ -534,7 +653,7 @@ pub async fn upsert_episode(pool: &SqlitePool, input: &UpsertEpisode) -> anyhow:
 
 pub async fn list_episodes(pool: &SqlitePool, tv_show_id: i64) -> anyhow::Result<Vec<Episode>> {
     let episodes = sqlx::query_as::<_, Episode>(
-        "SELECT id, tv_show_id, season_id, season_number, episode_number, title, overview, air_date, still_path, monitored, status, file_path
+        "SELECT id, tv_show_id, season_id, season_number, episode_number, title, overview, air_date, still_path, monitored, status, file_path, quality_label, quality_score
          FROM episodes
          WHERE tv_show_id = ?
          ORDER BY season_number ASC, episode_number ASC",
@@ -552,18 +671,93 @@ pub async fn mark_episode_available(
     episode_number: i32,
     file_path: &str,
 ) -> anyhow::Result<bool> {
+    mark_episode_available_with_quality(
+        pool,
+        tv_show_id,
+        season_number,
+        episode_number,
+        file_path,
+        None,
+        None,
+    )
+    .await
+}
+
+pub async fn mark_episode_available_with_quality(
+    pool: &SqlitePool,
+    tv_show_id: i64,
+    season_number: i32,
+    episode_number: i32,
+    file_path: &str,
+    quality_label: Option<&str>,
+    quality_score: Option<i32>,
+) -> anyhow::Result<bool> {
     let result = sqlx::query(
         "UPDATE episodes
-         SET status = 'available', file_path = ?, monitored = 1
+         SET status = 'available',
+             file_path = ?,
+             monitored = 1,
+             quality_label = COALESCE(?, quality_label),
+             quality_score = COALESCE(?, quality_score)
          WHERE tv_show_id = ? AND season_number = ? AND episode_number = ?",
     )
     .bind(file_path)
+    .bind(quality_label)
+    .bind(quality_score)
     .bind(tv_show_id)
     .bind(season_number)
     .bind(episode_number)
     .execute(pool)
     .await?;
     Ok(result.rows_affected() > 0)
+}
+
+pub async fn list_calendar_episodes(
+    pool: &SqlitePool,
+    from_date: &str,
+    to_date: &str,
+) -> anyhow::Result<Vec<CalendarEpisodeItem>> {
+    let rows = sqlx::query_as::<_, CalendarEpisodeItem>(
+        "SELECT e.tv_show_id, t.tmdb_id, t.title AS show_title, t.poster_path,
+                e.season_number, e.episode_number, e.title AS episode_title,
+                e.air_date, e.status, e.monitored
+         FROM episodes e
+         INNER JOIN tv_shows t ON t.id = e.tv_show_id
+         WHERE e.air_date IS NOT NULL
+           AND e.air_date >= ?
+           AND e.air_date <= ?
+           AND (e.monitored = 1 OR t.monitored = 1 OR e.status IN ('available', 'downloading', 'wanted'))
+         ORDER BY e.air_date ASC, t.title ASC, e.season_number ASC, e.episode_number ASC",
+    )
+    .bind(from_date)
+    .bind(to_date)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+pub async fn list_calendar_movies(
+    pool: &SqlitePool,
+    from_date: &str,
+    to_date: &str,
+) -> anyhow::Result<Vec<Movie>> {
+    let rows = sqlx::query_as::<_, Movie>(
+        "SELECT id, tmdb_id, imdb_id, title, original_title, original_language,
+                preferred_languages, prefer_dual_audio, strict_languages,
+                quality_profile, quality_label, quality_score, monitored,
+                overview, release_date, year, poster_path, backdrop_path,
+                runtime_minutes, status, file_path, created_at, updated_at
+         FROM movies
+         WHERE release_date IS NOT NULL
+           AND release_date >= ?
+           AND release_date <= ?
+         ORDER BY release_date ASC, title ASC",
+    )
+    .bind(from_date)
+    .bind(to_date)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
 }
 
 pub async fn mark_season_episodes_downloading(

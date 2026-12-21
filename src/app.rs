@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod admin;
 pub mod auth;
+pub mod calendar;
 pub mod library;
 pub mod locale;
 pub mod login;
@@ -29,14 +30,14 @@ use topcoat::router::request::try_headers;
 use topcoat::router::response::Response;
 use topcoat::router::{
     Body, Layer, LayerFuture, Method, Next, Path, RouteFn, Router, RouterBuilderDiscoverExt, Slot,
-    StatusCode, TrustedProxies, header, href, layout, module_router, page,
+    StatusCode, TrustedProxies, header, href, layout, module_router, page, query_params,
 };
-use topcoat::runtime::{RuntimeLayer, Signal, shard};
+use topcoat::runtime::{RuntimeLayer, shard};
 use topcoat::session::{SessionLifetime, SessionTokenStore};
 use topcoat::tailwind;
-use topcoat::view::{View, view};
+use topcoat::view::{View, class, emit, live, view};
 
-use crate::components::{alert_box, app_shell, media_card, status_badge};
+use crate::components::{alert_box, app_shell, media_card, search_result_row, status_badge};
 use crate::db::media;
 use crate::i18n::{LOCALE_COOKIE_NAME, LocaleLayer, parse_supported_locale, t};
 use crate::integrations::tmdb::{MediaKind, MediaSummary};
@@ -396,13 +397,36 @@ async fn root(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
     })
 }
 
+#[query_params]
+struct DiscoverQuery {
+    tab: Option<String>,
+}
+
 #[page(with(Metadata::new().title(t!(title_discover))))]
 pub async fn discover(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let state: &AppState = context(cx);
 
-    let (trending_movies, trending_tv, tmdb_error) = if state.tmdb.is_configured() {
-        match tokio::try_join!(state.tmdb.trending_movies(), state.tmdb.trending_tv()) {
+    let q = query_params::<DiscoverQuery>(cx).ok();
+    let active_tab = match q.and_then(|q| q.tab.clone()).as_deref() {
+        Some("popular") => "popular",
+        Some("upcoming") => "upcoming",
+        Some("top_rated") => "top_rated",
+        _ => "trending",
+    };
+
+    let (movies_list, tv_list, tmdb_error) = if state.tmdb.is_configured() {
+        let fetched = match active_tab {
+            "popular" => tokio::try_join!(state.tmdb.popular_movies(), state.tmdb.popular_tv()),
+            "upcoming" => {
+                tokio::try_join!(state.tmdb.upcoming_movies(), state.tmdb.on_the_air_tv())
+            }
+            "top_rated" => {
+                tokio::try_join!(state.tmdb.top_rated_movies(), state.tmdb.top_rated_tv())
+            }
+            _ => tokio::try_join!(state.tmdb.trending_movies(), state.tmdb.trending_tv()),
+        };
+        match fetched {
             Ok((m, t)) => (m, t, None),
             Err(err) => (Vec::new(), Vec::new(), Some(err.to_string())),
         }
@@ -414,8 +438,36 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
         )
     };
 
-    let movie_ids: Vec<i64> = trending_movies.iter().map(|m| m.tmdb_id).collect();
-    let tv_ids: Vec<i64> = trending_tv.iter().map(|t| t.tmdb_id).collect();
+    let movie_heading = match active_tab {
+        "popular" => t!(discover_popular_movies).resolve(cx).into_owned(),
+        "upcoming" => t!(discover_upcoming_movies).resolve(cx).into_owned(),
+        "top_rated" => t!(discover_top_rated_movies).resolve(cx).into_owned(),
+        _ => t!(discover_trending_movies).resolve(cx).into_owned(),
+    };
+    let tv_heading = match active_tab {
+        "popular" => t!(discover_popular_tv).resolve(cx).into_owned(),
+        "upcoming" => t!(discover_on_the_air_tv).resolve(cx).into_owned(),
+        "top_rated" => t!(discover_top_rated_tv).resolve(cx).into_owned(),
+        _ => t!(discover_trending_tv).resolve(cx).into_owned(),
+    };
+    let discover_tabs = [
+        (
+            "trending",
+            t!(discover_tab_trending).resolve(cx).into_owned(),
+        ),
+        ("popular", t!(discover_tab_popular).resolve(cx).into_owned()),
+        (
+            "upcoming",
+            t!(discover_tab_upcoming).resolve(cx).into_owned(),
+        ),
+        (
+            "top_rated",
+            t!(discover_tab_top_rated).resolve(cx).into_owned(),
+        ),
+    ];
+
+    let movie_ids: Vec<i64> = movies_list.iter().map(|m| m.tmdb_id).collect();
+    let tv_ids: Vec<i64> = tv_list.iter().map(|t| t.tmdb_id).collect();
     let movie_statuses = media::movie_statuses_by_tmdb(&state.db, &movie_ids)
         .await
         .unwrap_or_default();
@@ -423,10 +475,10 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
         .await
         .unwrap_or_default();
 
-    let hero = trending_movies
+    let hero = movies_list
         .iter()
         .find(|m| m.backdrop_path.is_some())
-        .or_else(|| trending_movies.first())
+        .or_else(|| movies_list.first())
         .cloned();
     let hero_backdrop = hero
         .as_ref()
@@ -446,7 +498,28 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
         app_shell(
             user: &user,
             active: "discover",
-            <div class="space-y-9">
+            <div class="space-y-8">
+                <div
+                    class="inline-flex flex-wrap gap-1 rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-1"
+                >
+                    for (key, label) in discover_tabs {
+                        let tab_href = if key == "trending" {
+                            href!(discover).resolve(cx)
+                        } else {
+                            format!("{}?tab={key}", href!(discover).resolve(cx))
+                        };
+                        <a
+                            href=(tab_href)
+                            class=(class!(
+                                "rounded-md px-3 py-1.5 text-xs font-medium transition",
+                                "bg-zinc-800 text-zinc-50" if active_tab == key else "text-zinc-400 hover:text-zinc-100",
+                            ))
+                        >
+                            (label)
+                        </a>
+                    }
+                </div>
+
                 if let Some(ref feat) = hero {
                     <section
                         class="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900"
@@ -525,22 +598,24 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                     alert_box(kind: "warning", message: &err)
                 }
 
-                if !trending_movies.is_empty() {
+                if !movies_list.is_empty() {
                     <section class="space-y-4">
                         <div class="flex items-center justify-between">
                             <h2
                                 class="text-base font-semibold tracking-tight text-zinc-100"
                             >
-                                (t!(discover_trending_movies))
+                                (&movie_heading)
                             </h2>
-                            <span class="font-mono text-xs tabular-nums text-zinc-500">
-                                (t!(discover_this_week))
-                            </span>
+                            if active_tab == "trending" {
+                                <span class="font-mono text-xs tabular-nums text-zinc-500">
+                                    (t!(discover_this_week))
+                                </span>
+                            }
                         </div>
                         <div
                             class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
                         >
-                            for item in trending_movies.iter().take(12) {
+                            for item in movies_list.iter().take(12) {
                                 media_card(
                                     item: item,
                                     local_status: movie_statuses
@@ -552,22 +627,24 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                     </section>
                 }
 
-                if !trending_tv.is_empty() {
+                if !tv_list.is_empty() {
                     <section class="space-y-4">
                         <div class="flex items-center justify-between">
                             <h2
                                 class="text-base font-semibold tracking-tight text-zinc-100"
                             >
-                                (t!(discover_trending_tv))
+                                (&tv_heading)
                             </h2>
-                            <span class="font-mono text-xs tabular-nums text-zinc-500">
-                                (t!(discover_this_week))
-                            </span>
+                            if active_tab == "trending" {
+                                <span class="font-mono text-xs tabular-nums text-zinc-500">
+                                    (t!(discover_this_week))
+                                </span>
+                            }
                         </div>
                         <div
                             class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
                         >
-                            for item in trending_tv.iter().take(12) {
+                            for item in tv_list.iter().take(12) {
                                 media_card(
                                     item: item,
                                     local_status: tv_statuses
@@ -584,107 +661,107 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
 }
 
 #[shard]
-pub async fn global_search_results(
-    cx: &Cx,
-    query: String,
-    query_signal: Signal<String>,
-) -> Result<impl View> {
+pub async fn global_search_results(cx: &Cx, query: String) -> Result<impl View> {
     let _user = require_user(cx).await?;
     let trimmed = query.trim().to_string();
 
-    let (active, items, error_msg, movie_statuses, tv_statuses) = if trimmed.len() < 2 {
-        (false, Vec::new(), None, HashMap::new(), HashMap::new())
-    } else {
-        let state: &AppState = context(cx);
-        let results: std::result::Result<Vec<MediaSummary>, String> = if !state.tmdb.is_configured()
-        {
-            Err(t!(search_tmdb_missing).resolve(cx).into_owned())
-        } else {
-            state
-                .tmdb
-                .search_multi(&trimmed)
-                .await
-                .map_err(|e| e.to_string())
-        };
-
-        match results {
-            Ok(items) => {
-                let m_ids: Vec<i64> = items
-                    .iter()
-                    .filter(|i| i.kind == MediaKind::Movie)
-                    .map(|i| i.tmdb_id)
-                    .collect();
-                let t_ids: Vec<i64> = items
-                    .iter()
-                    .filter(|i| i.kind == MediaKind::Tv)
-                    .map(|i| i.tmdb_id)
-                    .collect();
-                let ms = media::movie_statuses_by_tmdb(&state.db, &m_ids)
-                    .await
-                    .unwrap_or_default();
-                let ts = media::tv_statuses_by_tmdb(&state.db, &t_ids)
-                    .await
-                    .unwrap_or_default();
-                (true, items, None, ms, ts)
-            }
-            Err(e) => (true, Vec::new(), Some(e), HashMap::new(), HashMap::new()),
-        }
-    };
-
-    let empty_query = String::new();
-    let results_heading = t!(search_results_for, query: trimmed.as_str())
-        .resolve(cx)
-        .into_owned();
-
     Ok(view! {
-        if active {
-            <section
-                class="mb-8 space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/80 p-5"
+        if trimmed.len() < 2 {
+            <div
+                class="flex flex-col items-center justify-center gap-2 px-4 py-10 text-center"
             >
-                <div
-                    class="flex items-center justify-between gap-3 border-b border-zinc-800/80 pb-3"
-                >
-                    <div class="flex items-baseline gap-2.5">
-                        <h2 class="text-sm font-semibold text-zinc-100">
-                            (&results_heading)
-                        </h2>
-                        <span class="font-mono text-xs tabular-nums text-zinc-500">
-                            (items.len())
-                        </span>
-                    </div>
-                    <button
-                        type="button"
-                        @click=$(|_e| query_signal.set(empty_query))
-                        class="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100"
-                    >
-                        (t!(search_clear))
-                    </button>
-                </div>
-
-                if let Some(err) = error_msg {
-                    alert_box(kind: "error", message: &err)
-                } else if items.is_empty() {
-                    <p class="py-4 text-sm text-zinc-400">(t!(search_no_results))</p>
-                } else {
+                <p class="text-sm text-zinc-400">(t!(search_prompt_hint))</p>
+            </div>
+        } else {
+            (live! {
+                emit! {
                     <div
-                        class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
+                        class="flex items-center justify-center gap-3 px-4 py-10 text-sm text-zinc-400"
+                        role="status"
+                        aria-live="polite"
                     >
-                        for item in items.iter().take(18) {
-                            media_card(
-                                item: item,
-                                local_status: match item.kind {
-                                    MediaKind::Movie => movie_statuses
-                                        .get(&item.tmdb_id)
-                                        .map(String::as_str),
-                                    MediaKind::Tv => tv_statuses
-                                        .get(&item.tmdb_id)
-                                        .map(String::as_str),
+                        <span
+                            class="inline-block h-4 w-4 animate-spin rounded-full border-2 border-zinc-700 border-t-zinc-100"
+                        ></span>
+                        <span>(t!(search_searching))</span>
+                    </div>
+                }?;
+
+                let state: &AppState = context(cx);
+                let results: std::result::Result<Vec<MediaSummary>, String> = if !state.tmdb.is_configured(
+
+                ) {
+                    Err(t!(search_tmdb_missing).resolve(cx).into_owned())
+                } else {
+                    state.tmdb.search_multi(&trimmed).await.map_err(|e| e.to_string())
+                };
+
+                let (items, error_msg, movie_statuses, tv_statuses) = match results {
+                    Ok(items) => {
+                        let m_ids: Vec<i64> = items
+                            .iter()
+                            .filter(|i| i.kind == MediaKind::Movie)
+                            .map(|i| i.tmdb_id)
+                            .collect();
+                        let t_ids: Vec<i64> = items
+                            .iter()
+                            .filter(|i| i.kind == MediaKind::Tv)
+                            .map(|i| i.tmdb_id)
+                            .collect();
+                        let ms = media::movie_statuses_by_tmdb(&state.db, &m_ids).await.unwrap_or_default(
+
+                        );
+                        let ts = media::tv_statuses_by_tmdb(&state.db, &t_ids).await.unwrap_or_default(
+
+                        );
+                        (items, None, ms, ts)
+                    }
+                    Err(e) => (Vec::new(), Some(e), HashMap::new(), HashMap::new()),
+                };
+
+                let results_heading = t!(search_results_for, query: trimmed.as_str())
+                    .resolve(cx)
+                    .into_owned();
+
+                emit! {
+                    <div class="space-y-3">
+                        <div class="flex items-center justify-between gap-2 px-1">
+                            <h2 class="truncate text-xs font-medium text-zinc-400">
+                                (&results_heading)
+                            </h2>
+                            <span
+                                class="shrink-0 font-mono text-[11px] tabular-nums text-zinc-500"
+                            >
+                                (items.len())
+                            </span>
+                        </div>
+
+                        if let Some(err) = error_msg {
+                            alert_box(kind: "error", message: &err)
+                        } else if items.is_empty() {
+                            <p class="px-2 py-8 text-center text-sm text-zinc-400">
+                                (t!(search_no_results))
+                            </p>
+                        } else {
+                            <div class="space-y-1">
+                                for item in items.iter().take(18) {
+                                    search_result_row(
+                                        item: item,
+                                        local_status: match item.kind {
+                                            MediaKind::Movie => movie_statuses
+                                                .get(&item.tmdb_id)
+                                                .map(String::as_str),
+                                            MediaKind::Tv => tv_statuses
+                                                .get(&item.tmdb_id)
+                                                .map(String::as_str),
+                                        }
+                                    )
                                 }
-                            )
+                            </div>
                         }
                     </div>
                 }
-            </section>
+            })
         }
     })
 }

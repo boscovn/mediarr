@@ -146,6 +146,26 @@ keywords = [
 score = -10000
 negate = false
 
+# Optional named quality profiles selectable per movie or TV show (empty default_quality_profile uses the global rules above).
+# [indexers]
+# default_quality_profile = "1080p-balanced"
+#
+# [indexers.quality_profiles.1080p-balanced]
+# preferred_resolutions = ["1080p", "720p"]
+# min_seeders = 2
+# upgrade_allowed = true
+# upgrade_until_score = 320
+#
+# [indexers.quality_profiles.4k-cinema]
+# preferred_resolutions = ["2160p", "1080p"]
+# upgrade_allowed = true
+# upgrade_until_score = 450
+# scoring_rules = [
+#   { name = "prefer_4k", keywords = ["2160p", "4k", "uhd"], score = 260, negate = false },
+#   { name = "prefer_remux_webdl", keywords = ["remux", "bluray", "web-dl"], score = 120, negate = false },
+#   { name = "reject_cam", keywords = ["cam", "camrip", "hdcam", "telesync", "hdts"], score = -10000, negate = false },
+# ]
+
 [downloads.qbittorrent]
 url = "http://127.0.0.1:8080"
 # Optional: connect to a Unix domain socket bridge (e.g. socat) instead of TCP.
@@ -167,6 +187,8 @@ metadata_refresh_interval_minutes = 360 # 6 hours
 episode_search_interval_minutes = 60 # 1 hour
 # Minimum delay after an episode's TMDB air date before auto-searching (0 = same UTC day, 1 = next day, etc.).
 air_date_delay_days = 0
+# Minimum delay after a monitored movie's TMDB release date before auto-searching (0 = same UTC day).
+movie_release_delay_days = 0
 
 [notifications.ntfy]
 # Push notifications via ntfy.sh or a self-hosted ntfy server.

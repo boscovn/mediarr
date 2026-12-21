@@ -111,16 +111,25 @@ async fn run_tv_monitor_loop(state: AppState, mut shutdown_rx: watch::Receiver<b
                 if let Err(err) = monitor::refresh_tv_metadata_once(&state).await {
                     warn!(error = %err, "Error during background TV metadata refresh");
                 }
+                if let Err(err) = monitor::refresh_movie_metadata_once(&state).await {
+                    warn!(error = %err, "Error during background movie metadata refresh");
+                }
             }
             _ = search_interval.tick() => {
                 if let Err(err) = monitor::search_wanted_episodes_once(&state).await {
                     warn!(error = %err, "Error during background TV wanted-episode search");
                 }
+                if let Err(err) = monitor::search_wanted_movies_once(&state).await {
+                    warn!(error = %err, "Error during background movie release search");
+                }
             }
             _ = state.monitor_notify.notified() => {
-                debug!("Background TV monitor woken immediately for wanted-episode search");
+                debug!("Background monitor woken immediately for wanted search");
                 if let Err(err) = monitor::search_wanted_episodes_once(&state).await {
                     warn!(error = %err, "Error during triggered TV wanted-episode search");
+                }
+                if let Err(err) = monitor::search_wanted_movies_once(&state).await {
+                    warn!(error = %err, "Error during triggered movie release search");
                 }
             }
             _ = shutdown_rx.changed() => {
@@ -201,12 +210,14 @@ pub async fn sync_downloads_once_with_grace(
             "downloading"
         };
 
-        downloads::update_progress(
+        downloads::update_progress_full(
             &state.db,
             dl.id,
             Some(&torrent.hash.to_ascii_lowercase()),
             &torrent.state,
             torrent.progress,
+            torrent.dlspeed,
+            torrent.eta,
             content_path,
             next_status,
         )

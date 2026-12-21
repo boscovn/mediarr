@@ -1742,6 +1742,7 @@ fn language_scoring_resolves_original_language_prefers_dubs_and_rejects_wrong_du
         accepted_titles: vec!["Parasite"],
         original_language: Some("ko"),
         language_preference: Some(&default_pref),
+        blocklist: None,
     };
     let scored =
         score_releases_with_context(parasite_releases, &cfg.indexers, ReleaseTarget::Movie, &ctx);
@@ -1794,6 +1795,7 @@ fn language_scoring_resolves_original_language_prefers_dubs_and_rejects_wrong_du
         accepted_titles: vec!["Shrek"],
         original_language: Some("en"),
         language_preference: Some(&dub_override),
+        blocklist: None,
     };
     let scored_shrek = score_releases_with_context(
         shrek_releases,
@@ -1840,6 +1842,7 @@ fn language_scoring_resolves_original_language_prefers_dubs_and_rejects_wrong_du
             accepted_titles: vec!["Shrek"],
             original_language: Some("en"),
             language_preference: Some(&strict_pref),
+            blocklist: None,
         },
     );
     assert!(
@@ -1855,6 +1858,7 @@ fn language_scoring_resolves_original_language_prefers_dubs_and_rejects_wrong_du
             accepted_titles: vec!["Shrek"],
             original_language: Some("en"),
             language_preference: Some(&fallback_pref),
+            blocklist: None,
         },
     );
     assert!(
@@ -1872,6 +1876,7 @@ fn language_scoring_resolves_original_language_prefers_dubs_and_rejects_wrong_du
             accepted_titles: vec!["El Caballero Oscuro", "The Dark Knight"],
             original_language: Some("en"),
             language_preference: Some(&default_pref),
+            blocklist: None,
         },
     );
     assert!(pick_best_release(&localized_res).is_some());
@@ -5361,4 +5366,465 @@ async fn tv_monitor_circuit_breaker_aborts_after_consecutive_prowlarr_errors() {
         .unwrap();
     assert_eq!(summary.episodes_searched, 3);
     assert_eq!(summary.torrents_grabbed, 0);
+}
+
+#[tokio::test]
+async fn tmdb_client_caches_discover_and_details_responses() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/trending/movie/week"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{
+                "id": 101,
+                "title": "Cached Cinema",
+                "overview": "Test",
+                "release_date": "2025-05-01",
+                "vote_average": 8.2
+            }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/movie/101/recommendations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{
+                "id": 202,
+                "title": "Similar Film",
+                "overview": "Recommended",
+                "release_date": "2024-11-10",
+                "vote_average": 7.6
+            }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.metadata.tmdb.api_key = "test-tmdb-key".into();
+    cfg.metadata.tmdb.base_url = server.uri();
+    let client = TmdbClient::new(cfg.metadata.tmdb).unwrap();
+
+    // Repeated calls must hit the wiremock server only once each
+    let first = client.trending_movies().await.unwrap();
+    let second = client.trending_movies().await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(second[0].title, "Cached Cinema");
+
+    let recs1 = client.movie_recommendations(101).await.unwrap();
+    let recs2 = client.movie_recommendations(101).await.unwrap();
+    assert_eq!(recs1.len(), 1);
+    assert_eq!(recs2[0].title, "Similar Film");
+}
+
+#[tokio::test]
+async fn quality_profiles_and_blocklist_drive_scoring_and_retry() {
+    let prowlarr_srv = MockServer::start().await;
+    let qbit_srv = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "title": "Orbit.2025.2160p.WEB-DL.HEVC-BAD",
+                "indexer": "IndexerA",
+                "protocol": "torrent",
+                "size": 8000000000i64,
+                "seeders": 40,
+                "infoHash": "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
+                "magnetUrl": "magnet:?xt=urn:btih:aaaa1111bbbb2222cccc3333dddd4444eeee5555"
+            },
+            {
+                "title": "Orbit.2025.1080p.BluRay.x265-GOOD",
+                "indexer": "IndexerB",
+                "protocol": "torrent",
+                "size": 4000000000i64,
+                "seeders": 25,
+                "infoHash": "1111222233334444555566667777888899990000",
+                "magnetUrl": "magnet:?xt=urn:btih:1111222233334444555566667777888899990000"
+            }
+        ])))
+        .mount(&prowlarr_srv)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/auth/login"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&qbit_srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/add"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&qbit_srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/delete"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&qbit_srv)
+        .await;
+
+    let raw_toml = format!(
+        r#"
+{}
+[indexers.quality_profiles.4k-cinema]
+preferred_resolutions = ["2160p", "1080p"]
+upgrade_allowed = true
+upgrade_until_score = 450
+scoring_rules = [
+  {{ name = "prefer_4k", keywords = ["2160p"], score = 260, negate = false }},
+  {{ name = "prefer_1080p", keywords = ["1080p"], score = 120, negate = false }},
+]
+"#,
+        include_str!("../config.example.toml")
+    );
+    let mut cfg = Config::parse_str(&raw_toml).unwrap();
+    cfg.indexers.prowlarr.url = prowlarr_srv.uri();
+    cfg.indexers.prowlarr.api_key = "prowlarr-key".into();
+    cfg.downloads.qbittorrent.url = qbit_srv.uri();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    let movie = media::upsert_movie(
+        &pool,
+        &media::UpsertMovie {
+            tmdb_id: 77701,
+            imdb_id: None,
+            title: "Orbit".into(),
+            original_title: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            release_date: Some("2025-01-01".into()),
+            year: Some(2025),
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: Some(115),
+        },
+    )
+    .await
+    .unwrap();
+    media::update_movie_quality_profile(&pool, movie.id, Some("4k-cinema"))
+        .await
+        .unwrap();
+    let movie = media::find_movie_by_id(&pool, movie.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // First auto-grab selects the 2160p release due to the 4k-cinema profile
+    let first_dl = requests::auto_grab_movie(&state, &movie, None)
+        .await
+        .unwrap()
+        .expect("should grab 4k release");
+    assert!(first_dl.title.contains("2160p"));
+    assert_eq!(
+        first_dl.quality_label.as_deref(),
+        Some("2160p · WEB-DL · HEVC")
+    );
+
+    // Blocklist & Retry cancels the 4k release, records it in blocklist, and grabs the 1080p fallback
+    let next_dl = requests::blocklist_and_retry_download(&state, first_dl.id, "stalled")
+        .await
+        .unwrap()
+        .expect("should grab fallback 1080p release");
+    assert!(next_dl.title.contains("1080p"));
+    let bl = mediarr::db::blocklist::list_for_movie(&pool, movie.id)
+        .await
+        .unwrap();
+    assert_eq!(bl.len(), 1);
+    assert!(bl[0].release_title.contains("2160p"));
+}
+
+#[tokio::test]
+async fn monitored_upcoming_movie_waits_for_release_date_and_supports_upgrade() {
+    let prowlarr_srv = MockServer::start().await;
+    let qbit_srv = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "title": "Future.Film.2025.2160p.BluRay.HEVC-UPG",
+                "indexer": "IndexerA",
+                "protocol": "torrent",
+                "size": 9000000000i64,
+                "seeders": 30,
+                "infoHash": "ffff111122223333444455556666777788889999",
+                "magnetUrl": "magnet:?xt=urn:btih:ffff111122223333444455556666777788889999"
+            }
+        ])))
+        .mount(&prowlarr_srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/auth/login"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&qbit_srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/add"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&qbit_srv)
+        .await;
+
+    let raw_toml = format!(
+        r#"
+{}
+[indexers.quality_profiles.upgradeable]
+preferred_resolutions = ["2160p", "1080p"]
+upgrade_allowed = true
+upgrade_until_score = 400
+"#,
+        include_str!("../config.example.toml")
+    );
+    let mut cfg = Config::parse_str(&raw_toml).unwrap();
+    cfg.indexers.prowlarr.url = prowlarr_srv.uri();
+    cfg.indexers.prowlarr.api_key = "key".into();
+    cfg.downloads.qbittorrent.url = qbit_srv.uri();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    let movie = media::upsert_movie(
+        &pool,
+        &media::UpsertMovie {
+            tmdb_id: 77702,
+            imdb_id: None,
+            title: "Future Film".into(),
+            original_title: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            release_date: Some("2025-06-15".into()),
+            year: Some(2025),
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: Some(120),
+        },
+    )
+    .await
+    .unwrap();
+    media::set_movie_monitored(&pool, movie.id, true)
+        .await
+        .unwrap();
+
+    // Before release date: must not search or grab
+    let june_10 = chrono::NaiveDate::from_ymd_opt(2025, 6, 10).unwrap();
+    let before = monitor::search_wanted_movies_at(&state, june_10)
+        .await
+        .unwrap();
+    assert_eq!(before.movies_searched, 0);
+    assert_eq!(before.torrents_grabbed, 0);
+
+    // On release date: searches and grabs
+    let june_15 = chrono::NaiveDate::from_ymd_opt(2025, 6, 15).unwrap();
+    let on_day = monitor::search_wanted_movies_at(&state, june_15)
+        .await
+        .unwrap();
+    assert_eq!(on_day.movies_searched, 1);
+    assert_eq!(on_day.torrents_grabbed, 1);
+
+    // Mark movie available at a low quality score under an upgradeable profile -> monitor grabs upgrade
+    for dl in mediarr::db::downloads::list_active(&pool).await.unwrap() {
+        mediarr::db::downloads::update_status(&pool, dl.id, "imported", None)
+            .await
+            .unwrap();
+    }
+    media::update_movie_status(&pool, movie.id, "available", Some("/tmp/old.mkv"))
+        .await
+        .unwrap();
+    media::update_movie_quality(&pool, movie.id, Some("720p · WEBRip"), Some(50))
+        .await
+        .unwrap();
+    media::update_movie_quality_profile(&pool, movie.id, Some("upgradeable"))
+        .await
+        .unwrap();
+
+    let upgrade = monitor::search_wanted_movies_at(&state, june_15)
+        .await
+        .unwrap();
+    assert_eq!(upgrade.upgrades_grabbed, 1);
+}
+
+#[tokio::test]
+async fn anime_absolute_episode_and_manual_import_with_quality_recording() {
+    use mediarr::services::importer;
+
+    let tmp = TempDir::new().unwrap();
+    let dl_dir = tmp.path().join("downloads").join("anime_pack");
+    let tv_dir = tmp.path().join("tv");
+    fs::create_dir_all(&dl_dir).unwrap();
+    fs::create_dir_all(&tv_dir).unwrap();
+
+    // Anime absolute episode 4 maps to S02E01 when Season 1 has 3 episodes
+    let ep4_file = dl_dir.join("[SubGroup] Starblade - 004 [1080p][HEVC].mkv");
+    fs::write(&ep4_file, vec![0u8; 2048]).unwrap();
+    let unparseable = dl_dir.join("weird_bonus_clip.mkv");
+    fs::write(&unparseable, vec![0u8; 2048]).unwrap();
+
+    assert_eq!(
+        importer::parse_absolute_episode_number("[SubGroup] Starblade - 004 [1080p][HEVC].mkv"),
+        Some(4)
+    );
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.media.tv_directory = tv_dir.clone();
+    cfg.media.download_directory = tmp.path().join("downloads");
+
+    let show = media::upsert_tv_show(
+        &pool,
+        &media::UpsertTvShow {
+            tmdb_id: 88801,
+            imdb_id: None,
+            title: "Starblade".into(),
+            original_name: None,
+            original_language: Some("ja".into()),
+            overview: String::new(),
+            first_air_date: Some("2024-01-01".into()),
+            year: Some(2024),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: Some("Returning Series".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let s1 = media::upsert_season(
+        &pool,
+        &media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 1,
+            name: "Season 1".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: None,
+            episode_count: 3,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    let s2 = media::upsert_season(
+        &pool,
+        &media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 2,
+            name: "Season 2".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: None,
+            episode_count: 2,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    for ep in 1..=3 {
+        media::upsert_episode(
+            &pool,
+            &media::UpsertEpisode {
+                tv_show_id: show.id,
+                season_id: s1.id,
+                season_number: 1,
+                episode_number: ep,
+                title: format!("Arc1 Ep{ep}"),
+                overview: String::new(),
+                air_date: None,
+                still_path: None,
+                monitored: true,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    for ep in 1..=2 {
+        media::upsert_episode(
+            &pool,
+            &media::UpsertEpisode {
+                tv_show_id: show.id,
+                season_id: s2.id,
+                season_number: 2,
+                episode_number: ep,
+                title: format!("Arc2 Ep{ep}"),
+                overview: String::new(),
+                air_date: None,
+                still_path: None,
+                monitored: true,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let dl = mediarr::db::downloads::create_download_with_quality(
+        &pool,
+        &mediarr::db::downloads::NewDownload {
+            media_type: "tv".into(),
+            movie_id: None,
+            tv_show_id: Some(show.id),
+            season_number: Some(2),
+            episode_number: None,
+            request_id: None,
+            title: "[SubGroup] Starblade - 004 [1080p][HEVC]".into(),
+            indexer_name: "Nyaa".into(),
+            info_hash: None,
+            download_url: "magnet:?xt=urn:btih:1234".into(),
+            size_bytes: 2048,
+        },
+        Some("1080p · HEVC"),
+        Some(260),
+    )
+    .await
+    .unwrap();
+    mediarr::db::downloads::update_progress(
+        &pool,
+        dl.id,
+        None,
+        "uploading",
+        1.0,
+        Some(dl_dir.to_str().unwrap()),
+        "completed",
+    )
+    .await
+    .unwrap();
+    let dl = mediarr::db::downloads::find_by_id(&pool, dl.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Auto-import matches absolute episode 004 -> S02E01 and records quality metadata
+    let auto_sum = importer::import_download_with_min_bytes(&pool, &cfg.media, &dl, 0)
+        .await
+        .unwrap();
+    assert_eq!(auto_sum.files_imported, 1);
+    let eps = media::list_episodes(&pool, show.id).await.unwrap();
+    let s2e1 = eps
+        .iter()
+        .find(|e| e.season_number == 2 && e.episode_number == 1)
+        .unwrap();
+    assert_eq!(s2e1.status, "available");
+    assert_eq!(s2e1.quality_label.as_deref(), Some("1080p · HEVC"));
+    assert_eq!(s2e1.quality_score, Some(260));
+
+    // Manual import maps the unparseable clip explicitly to S02E02
+    let manual_sum = importer::import_download_manual(
+        &pool,
+        &cfg.media,
+        &dl,
+        &[importer::ManualImportMapping {
+            rel_path: "weird_bonus_clip.mkv".into(),
+            season_number: Some(2),
+            episode_number: Some(2),
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(manual_sum.files_imported, 1);
+    let eps_after = media::list_episodes(&pool, show.id).await.unwrap();
+    let s2e2 = eps_after
+        .iter()
+        .find(|e| e.season_number == 2 && e.episode_number == 2)
+        .unwrap();
+    assert_eq!(s2e2.status, "available");
 }

@@ -17,7 +17,11 @@ pub struct Download {
     pub size_bytes: i64,
     pub qbittorrent_state: String,
     pub progress: f64,
+    pub download_speed: i64,
+    pub eta_seconds: i64,
     pub content_path: Option<String>,
+    pub quality_label: Option<String>,
+    pub quality_score: Option<i32>,
     pub status: String,
     pub error_message: Option<String>,
     pub created_at: String,
@@ -42,7 +46,11 @@ pub struct DownloadView {
     pub size_bytes: i64,
     pub qbittorrent_state: String,
     pub progress: f64,
+    pub download_speed: i64,
+    pub eta_seconds: i64,
     pub content_path: Option<String>,
+    pub quality_label: Option<String>,
+    pub quality_score: Option<i32>,
     pub status: String,
     pub error_message: Option<String>,
     pub created_at: String,
@@ -65,6 +73,15 @@ pub struct NewDownload {
 }
 
 pub async fn create_download(pool: &SqlitePool, input: &NewDownload) -> anyhow::Result<Download> {
+    create_download_with_quality(pool, input, None, None).await
+}
+
+pub async fn create_download_with_quality(
+    pool: &SqlitePool,
+    input: &NewDownload,
+    quality_label: Option<&str>,
+    quality_score: Option<i32>,
+) -> anyhow::Result<Download> {
     // Insert with a unique placeholder tag, then finalize tag as `mediarr-{id}`
     let placeholder_tag = format!(
         "mediarr-tmp-{}",
@@ -72,11 +89,12 @@ pub async fn create_download(pool: &SqlitePool, input: &NewDownload) -> anyhow::
     );
     let inserted = sqlx::query_as::<_, Download>(
         "INSERT INTO downloads (media_type, movie_id, tv_show_id, season_number, episode_number, request_id,
-                                title, indexer_name, info_hash, tag, download_url, size_bytes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                title, indexer_name, info_hash, tag, download_url, size_bytes, quality_label, quality_score)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING id, media_type, movie_id, tv_show_id, season_number, episode_number, request_id,
                    title, indexer_name, info_hash, tag, download_url, size_bytes, qbittorrent_state,
-                   progress, content_path, status, error_message, created_at, updated_at",
+                   progress, download_speed, eta_seconds, content_path, quality_label, quality_score,
+                   status, error_message, created_at, updated_at",
     )
     .bind(&input.media_type)
     .bind(input.movie_id)
@@ -90,6 +108,8 @@ pub async fn create_download(pool: &SqlitePool, input: &NewDownload) -> anyhow::
     .bind(&placeholder_tag)
     .bind(&input.download_url)
     .bind(input.size_bytes)
+    .bind(quality_label)
+    .bind(quality_score)
     .fetch_one(pool)
     .await?;
 
@@ -98,7 +118,8 @@ pub async fn create_download(pool: &SqlitePool, input: &NewDownload) -> anyhow::
         "UPDATE downloads SET tag = ? WHERE id = ?
          RETURNING id, media_type, movie_id, tv_show_id, season_number, episode_number, request_id,
                    title, indexer_name, info_hash, tag, download_url, size_bytes, qbittorrent_state,
-                   progress, content_path, status, error_message, created_at, updated_at",
+                   progress, download_speed, eta_seconds, content_path, quality_label, quality_score,
+                   status, error_message, created_at, updated_at",
     )
     .bind(&final_tag)
     .bind(inserted.id)
@@ -112,7 +133,8 @@ pub async fn find_by_id(pool: &SqlitePool, id: i64) -> anyhow::Result<Option<Dow
     let dl = sqlx::query_as::<_, Download>(
         "SELECT id, media_type, movie_id, tv_show_id, season_number, episode_number, request_id,
                 title, indexer_name, info_hash, tag, download_url, size_bytes, qbittorrent_state,
-                progress, content_path, status, error_message, created_at, updated_at
+                progress, download_speed, eta_seconds, content_path, quality_label, quality_score,
+                status, error_message, created_at, updated_at
          FROM downloads WHERE id = ?",
     )
     .bind(id)
@@ -125,7 +147,8 @@ pub async fn list_active(pool: &SqlitePool) -> anyhow::Result<Vec<Download>> {
     let rows = sqlx::query_as::<_, Download>(
         "SELECT id, media_type, movie_id, tv_show_id, season_number, episode_number, request_id,
                 title, indexer_name, info_hash, tag, download_url, size_bytes, qbittorrent_state,
-                progress, content_path, status, error_message, created_at, updated_at
+                progress, download_speed, eta_seconds, content_path, quality_label, quality_score,
+                status, error_message, created_at, updated_at
          FROM downloads
          WHERE status IN ('queued', 'downloading', 'completed', 'importing')
          ORDER BY created_at DESC",
@@ -139,7 +162,8 @@ pub async fn list_all(pool: &SqlitePool, limit: i64) -> anyhow::Result<Vec<Downl
     let rows = sqlx::query_as::<_, Download>(
         "SELECT id, media_type, movie_id, tv_show_id, season_number, episode_number, request_id,
                 title, indexer_name, info_hash, tag, download_url, size_bytes, qbittorrent_state,
-                progress, content_path, status, error_message, created_at, updated_at
+                progress, download_speed, eta_seconds, content_path, quality_label, quality_score,
+                status, error_message, created_at, updated_at
          FROM downloads
          ORDER BY created_at DESC, id DESC
          LIMIT ?",
@@ -159,7 +183,8 @@ pub async fn list_all_with_tmdb(
                 COALESCE(m.tmdb_id, t.tmdb_id, r.tmdb_id) AS tmdb_id,
                 d.season_number, d.episode_number, d.request_id,
                 d.title, d.indexer_name, d.info_hash, d.tag, d.download_url, d.size_bytes,
-                d.qbittorrent_state, d.progress, d.content_path, d.status, d.error_message,
+                d.qbittorrent_state, d.progress, d.download_speed, d.eta_seconds,
+                d.content_path, d.quality_label, d.quality_score, d.status, d.error_message,
                 d.created_at, d.updated_at
          FROM downloads d
          LEFT JOIN movies m ON m.id = d.movie_id
@@ -183,11 +208,39 @@ pub async fn update_progress(
     content_path: Option<&str>,
     status: &str,
 ) -> anyhow::Result<()> {
+    update_progress_full(
+        pool,
+        download_id,
+        info_hash,
+        qbittorrent_state,
+        progress,
+        0,
+        -1,
+        content_path,
+        status,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_progress_full(
+    pool: &SqlitePool,
+    download_id: i64,
+    info_hash: Option<&str>,
+    qbittorrent_state: &str,
+    progress: f64,
+    download_speed: i64,
+    eta_seconds: i64,
+    content_path: Option<&str>,
+    status: &str,
+) -> anyhow::Result<()> {
     sqlx::query(
         "UPDATE downloads
          SET info_hash = COALESCE(?, info_hash),
              qbittorrent_state = ?,
              progress = ?,
+             download_speed = ?,
+             eta_seconds = ?,
              content_path = COALESCE(?, content_path),
              status = ?,
              updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
@@ -196,6 +249,8 @@ pub async fn update_progress(
     .bind(info_hash)
     .bind(qbittorrent_state)
     .bind(progress)
+    .bind(download_speed)
+    .bind(eta_seconds)
     .bind(content_path)
     .bind(status)
     .bind(download_id)
@@ -254,7 +309,8 @@ pub async fn list_active_for_tv_show(
     let rows = sqlx::query_as::<_, Download>(
         "SELECT id, media_type, movie_id, tv_show_id, season_number, episode_number, request_id,
                 title, indexer_name, info_hash, tag, download_url, size_bytes, qbittorrent_state,
-                progress, content_path, status, error_message, created_at, updated_at
+                progress, download_speed, eta_seconds, content_path, quality_label, quality_score,
+                status, error_message, created_at, updated_at
          FROM downloads
          WHERE tv_show_id = ? AND status IN ('queued', 'downloading', 'completed', 'importing')
          ORDER BY created_at DESC",

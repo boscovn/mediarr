@@ -9,8 +9,10 @@ use topcoat::runtime::{Signal, shard, signal};
 use topcoat::view::{View, class, emit, live, view};
 
 use crate::components::{
-    alert_box, app_shell, detected_audio_badges, language_override_panel, status_badge,
+    alert_box, app_shell, detected_audio_badges, language_override_panel, media_card,
+    quality_profile_panel, release_filter_bar, status_badge,
 };
+use crate::db::blocklist;
 use crate::db::media::{self, UpsertMovie};
 use crate::db::requests as db_requests;
 use crate::i18n::{active_locale_code, strip_isolates, t};
@@ -22,6 +24,7 @@ use crate::services::languages::{
     MediaLanguageOverride, format_preference_summary, language_display_name,
     normalize_language_code, normalize_language_list,
 };
+use crate::services::monitor;
 use crate::services::requests::{self, GrabTarget};
 use crate::services::scorer::{ScoredRelease, format_bytes};
 use crate::state::AppState;
@@ -43,6 +46,20 @@ pub struct GrabMovieForm {
     pub info_hash: String,
     #[serde(default)]
     pub size_bytes: i64,
+    #[serde(default)]
+    pub quality_score: Option<i32>,
+}
+
+#[derive(Deserialize)]
+pub struct QualityProfileForm {
+    #[serde(default)]
+    pub quality_profile: String,
+}
+
+#[derive(Deserialize)]
+pub struct MonitorMovieForm {
+    #[serde(default)]
+    pub monitored: String,
 }
 
 #[derive(Deserialize)]
@@ -137,6 +154,34 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         .unwrap_or_default();
     let effective_lang = current_override.resolve(&state.config.media.languages);
     let lang_action = href!(update_language, tmdb_id: id).resolve(cx);
+    let quality_action = href!(update_quality_profile, tmdb_id: id).resolve(cx);
+    let monitor_action = href!(toggle_monitor, tmdb_id: id).resolve(cx);
+    let available_profiles: Vec<String> = state
+        .config
+        .indexers
+        .quality_profiles
+        .keys()
+        .cloned()
+        .collect();
+    let default_profile = state.config.indexers.default_quality_profile.clone();
+    let current_quality_profile = local_movie.as_ref().and_then(|m| m.quality_profile.clone());
+    let current_quality_label = local_movie.as_ref().and_then(|m| m.quality_label.clone());
+    let movie_monitored = local_movie.as_ref().is_some_and(|m| m.monitored);
+    let can_monitor_movie = user.can_auto_approve_movies();
+
+    let recommendations = if tmdb_details.is_ok() && state.tmdb.is_configured() {
+        state
+            .tmdb
+            .movie_recommendations(id)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let rec_ids: Vec<i64> = recommendations.iter().take(12).map(|m| m.tmdb_id).collect();
+    let rec_statuses = media::movie_statuses_by_tmdb(&state.db, &rec_ids)
+        .await
+        .unwrap_or_default();
 
     let hide_releases_label = t!(movie_hide_releases).resolve(cx).into_owned();
     let search_prowlarr_label = t!(movie_search_prowlarr).resolve(cx).into_owned();
@@ -334,6 +379,13 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                     (t!(lang_source_override))
                                                 </span>
                                             }
+                                            if let Some(ref ql) = current_quality_label {
+                                                <span
+                                                    class="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 font-mono text-[11px] text-emerald-300"
+                                                >
+                                                    (t!(quality_current_label, quality: ql.as_str()))
+                                                </span>
+                                            }
                                         </div>
 
                                         if let Some(ref lm) = local_movie {
@@ -375,6 +427,29 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                                         (t!(movie_request_auto))
                                                     } else {
                                                         (t!(movie_request_submit))
+                                                    }
+                                                </button>
+                                            </form>
+                                        }
+
+                                        if can_monitor_movie {
+                                            <form method="POST" action=(&monitor_action)>
+                                                <input
+                                                    type="hidden"
+                                                    name="monitored"
+                                                    value=(if movie_monitored { "false" } else { "true" })
+                                                >
+                                                <button
+                                                    type="submit"
+                                                    class=(class!(
+                                                        "h-9 rounded-lg border px-3.5 text-sm font-medium transition",
+                                                        "border-amber-400/40 bg-amber-500/12 text-amber-200 hover:border-amber-400/60 hover:bg-amber-500/20" if movie_monitored else "border-zinc-800 bg-zinc-900/90 text-zinc-200 hover:border-zinc-700 hover:bg-zinc-800 hover:text-white",
+                                                    ))
+                                                >
+                                                    if movie_monitored {
+                                                        (t!(movie_monitor_off))
+                                                    } else {
+                                                        (t!(movie_monitor_on))
                                                     }
                                                 </button>
                                             </form>
@@ -498,6 +573,12 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                     </div>
                                 </div>
                             }
+                            quality_profile_panel(
+                                action: &quality_action,
+                                current_override: current_quality_profile.as_deref(),
+                                available_profiles: &available_profiles,
+                                default_profile: default_profile.as_deref()
+                            )
                             language_override_panel(
                                 action: &lang_action,
                                 original_language: orig_lang_code.as_deref(),
@@ -510,11 +591,118 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 search_open: search_open.clone()
                             )
                         }
+
+                        if !recommendations.is_empty() {
+                            <section class="space-y-4 pt-2">
+                                <h2
+                                    class="text-base font-semibold tracking-tight text-zinc-100"
+                                >
+                                    (t!(detail_recommendations))
+                                </h2>
+                                <div
+                                    class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
+                                >
+                                    for rec in recommendations.iter().take(12) {
+                                        media_card(
+                                            item: rec,
+                                            local_status: rec_statuses
+                                                .get(&rec.tmdb_id)
+                                                .map(String::as_str)
+                                        )
+                                    }
+                                </div>
+                            </section>
+                        }
                     </div>
                 }
             }
         )
     })
+}
+
+#[route(POST "./quality-profile")]
+pub async fn update_quality_profile(
+    cx: &Cx,
+    Form(form): Form<QualityProfileForm>,
+) -> Result<SeeOther> {
+    let _admin = require_admin(cx).await?;
+    let id = *tmdb_id(cx)?;
+    let state: &AppState = context(cx);
+    let base = href!(page, tmdb_id: id).resolve(cx);
+
+    let movie = match media::find_movie_by_tmdb(&state.db, id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?
+    {
+        Some(m) => m,
+        None => {
+            let details = state
+                .tmdb
+                .movie_details(id)
+                .await
+                .map_err(topcoat::Error::from_anyhow)?;
+            media::upsert_movie(
+                &state.db,
+                &UpsertMovie {
+                    tmdb_id: details.id,
+                    imdb_id: details.imdb_id(),
+                    title: details.title.clone(),
+                    original_title: details.original_title.clone(),
+                    original_language: details.original_language.clone(),
+                    overview: details.overview.clone(),
+                    release_date: details.release_date.clone(),
+                    year: details.year(),
+                    poster_path: details.poster_path.clone(),
+                    backdrop_path: details.backdrop_path.clone(),
+                    runtime_minutes: details.runtime,
+                },
+            )
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+        }
+    };
+
+    let prof = form.quality_profile.trim();
+    let chosen = (!prof.is_empty() && state.config.indexers.quality_profiles.contains_key(prof))
+        .then_some(prof);
+    media::update_movie_quality_profile(&state.db, movie.id, chosen)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
+    set_flash(cx, FlashMessage::success(FlashText::QualityProfileSaved));
+    Ok(see_other(base))
+}
+
+#[route(POST "./monitor")]
+pub async fn toggle_monitor(cx: &Cx, Form(form): Form<MonitorMovieForm>) -> Result<SeeOther> {
+    let user = require_user(cx).await?;
+    if !user.can_auto_approve_movies() {
+        return Err(topcoat::router::error::forbidden().into());
+    }
+    let id = *tmdb_id(cx)?;
+    let state: &AppState = context(cx);
+    let base = href!(page, tmdb_id: id).resolve(cx);
+    let monitored = matches!(form.monitored.trim(), "true" | "1" | "on");
+
+    match monitor::toggle_movie_monitoring(state, id, monitored).await {
+        Ok(Some(movie)) => {
+            let msg = if monitored {
+                FlashText::MovieMonitored { title: movie.title }
+            } else {
+                FlashText::MovieUnmonitored { title: movie.title }
+            };
+            set_flash(cx, FlashMessage::success(msg));
+        }
+        Ok(None) => {}
+        Err(err) => {
+            set_flash(
+                cx,
+                FlashMessage::error(FlashText::Raw {
+                    message: err.to_string(),
+                }),
+            );
+        }
+    }
+    Ok(see_other(base))
 }
 
 #[route(POST "./language")]
@@ -710,7 +898,7 @@ pub async fn grab_movie(cx: &Cx, Form(form): Form<GrabMovieForm>) -> Result<SeeO
         request_id: None,
     };
 
-    match requests::grab_release(
+    match requests::grab_release_with_quality(
         state,
         target,
         &form.title,
@@ -718,6 +906,8 @@ pub async fn grab_movie(cx: &Cx, Form(form): Form<GrabMovieForm>) -> Result<SeeO
         info_hash,
         &form.download_url,
         form.size_bytes,
+        None,
+        form.quality_score,
     )
     .await
     {
@@ -755,6 +945,7 @@ async fn movie_releases_shard(
                 let close_loading = search_open.clone();
                 emit! {
                     <section
+                        data-release-filter-root="1"
                         class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5"
                     >
                         <div
@@ -792,18 +983,29 @@ async fn movie_releases_shard(
                 }?;
 
                 let state: &AppState = context(cx);
-                let local_override = media::find_movie_by_tmdb(&state.db, tmdb_id)
+                let local_movie_row = media::find_movie_by_tmdb(&state.db, tmdb_id)
                     .await
                     .ok()
-                    .flatten()
+                    .flatten();
+                let local_override = local_movie_row
+                    .as_ref()
                     .map(|m| m.language_override())
                     .unwrap_or_default();
+                let quality_profile = local_movie_row
+                    .as_ref()
+                    .and_then(|m| m.quality_profile.clone());
+                let bl = match local_movie_row.as_ref() {
+                    Some(m) => blocklist::blocklist_set_for_movie(&state.db, m.id).await.unwrap_or_default(
+
+                    ),
+                    None => blocklist::BlocklistSet::default(),
+                };
                 let lang_pref = local_override.resolve(&state.config.media.languages);
 
                 let res: std::result::Result<Vec<ScoredRelease>, String> = match state.tmdb.movie_details(
                     tmdb_id,
                 ).await {
-                    Ok(details) => requests::search_movie_releases(
+                    Ok(details) => requests::search_movie_releases_ex(
                         state,
                         &details.title,
                         details.original_title.as_deref(),
@@ -811,6 +1013,8 @@ async fn movie_releases_shard(
                         details.imdb_id().as_deref(),
                         details.original_language.as_deref(),
                         &lang_pref,
+                        quality_profile.as_deref(),
+                        Some(&bl),
                     ).await.map_err(
                         |e| {
                             let msg = e.to_string();
@@ -831,6 +1035,7 @@ async fn movie_releases_shard(
 
                 emit! {
                     <section
+                        data-release-filter-root="1"
                         class="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5"
                     >
                         <div
@@ -865,6 +1070,7 @@ async fn movie_releases_shard(
                                 </p>
                             }
                             Ok(list) => {
+                                release_filter_bar()
                                 <div class="overflow-x-auto">
                                     <table class="w-full text-left text-sm">
                                         <thead
@@ -884,7 +1090,22 @@ async fn movie_releases_shard(
                                         <tbody class="divide-y divide-zinc-800/60">
                                             for scored in list.iter().take(40) {
                                                 let seeders = scored.release.seeder_count();
-                                                <tr class="transition hover:bg-zinc-900/80">
+                                                let row_res = scored
+                                                    .meta
+                                                    .resolution
+                                                    .as_deref()
+                                                    .unwrap_or("");
+                                                <tr
+                                                    data-release-row="1"
+                                                    data-release-title=(&scored.release.title)
+                                                    data-release-res=(row_res)
+                                                    data-release-rejected=(if scored.rejected {
+                                                        "1"
+                                                    } else {
+                                                        "0"
+                                                    })
+                                                    class="transition hover:bg-zinc-900/80"
+                                                >
                                                     <td class="py-3 pr-4">
                                                         <div class="text-sm font-medium text-zinc-100">
                                                             (&scored.release.title)
@@ -912,6 +1133,13 @@ async fn movie_releases_shard(
                                                                 </span>
                                                             }
                                                             detected_audio_badges(audio: &scored.meta.audio)
+                                                            if scored.blocklisted {
+                                                                <span
+                                                                    class="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300"
+                                                                >
+                                                                    (t!(releases_blocklisted))
+                                                                </span>
+                                                            }
                                                             if scored.rejected {
                                                                 <span
                                                                     class="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300"
@@ -972,6 +1200,11 @@ async fn movie_releases_shard(
                                                                     type="hidden"
                                                                     name="size_bytes"
                                                                     value=(scored.release.size)
+                                                                >
+                                                                <input
+                                                                    type="hidden"
+                                                                    name="quality_score"
+                                                                    value=(scored.score)
                                                                 >
                                                                 <button
                                                                     type="submit"

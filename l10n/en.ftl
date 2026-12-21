@@ -76,6 +76,12 @@ discover_tmdb_missing = TMDB API key is not set. Add your key under [metadata.tm
 search_tmdb_missing = Configure [metadata.tmdb].api_key in config.toml to search.
 search_results_for = Search results for “{ $query }”
 search_clear = Clear
+search_close = Close
+search_searching = Searching TMDB...
+search_prompt_hint = Type at least 2 characters to search movies and series on TMDB.
+search_hint_navigate = Navigate
+search_hint_open = Open
+search_hint_close = Close
 search_no_results = No movies or series matched your query.
 
 # Auth (Login & Register)
@@ -377,3 +383,75 @@ tv_episode_monitored_flash = Monitoring { $code }. Background search queued if a
 tv_episode_unmonitored_flash = Unmonitored { $code }.
 tv_search_missing_done = Searched { $searched } wanted episode(s); grabbed { $grabbed } torrent(s).
 tv_search_missing_none = No wanted aired episodes needed searching right now.
+
+# Discover tabs & recommendations
+discover_tab_trending = Trending
+discover_tab_popular = Popular
+discover_tab_upcoming = Upcoming
+discover_tab_top_rated = Top Rated
+discover_popular_movies = Popular Movies
+discover_popular_tv = Popular Series
+discover_upcoming_movies = Upcoming Movies
+discover_on_the_air_tv = On The Air Series
+discover_top_rated_movies = Top Rated Movies
+discover_top_rated_tv = Top Rated Series
+detail_recommendations = Recommended Similar Titles
+
+# Library / Movies / TV filter, sort & pagination
+filter_title_placeholder = Filter by title...
+sort_recent = Recently updated
+sort_title = Title (A–Z)
+sort_year_desc = Year (newest)
+sort_year_asc = Year (oldest)
+filter_apply = Apply
+pagination_prev = Previous
+pagination_next = Next
+pagination_page = Page { $page } of { $total }
+
+# Calendar
+title_calendar = Calendar — Mediarr
+nav_calendar = Calendar
+calendar_subtitle = Upcoming and recent release dates for tracked movies and monitored TV episodes.
+calendar_empty = No upcoming or recent releases scheduled in the next 45 days.
+calendar_today = Today
+calendar_window_hint = Showing past 7 days through next 45 days
+
+# Activity live, blocklist & manual import
+activity_live_badge = Live
+activity_blocklist_retry = Blocklist & Retry
+activity_manual_import = Manual Import
+activity_blocklist_heading = Blocklisted Releases
+activity_blocklist_empty = No blocklisted releases.
+activity_blocklist_remove = Unblock
+activity_msg_blocklisted_grabbed = Release blocklisted and replacement '{ $title }' sent to qBittorrent.
+activity_msg_blocklisted_none = Release blocklisted; no alternative release matched right now.
+activity_msg_unblocked = Removed release from blocklist.
+manual_import_title = Manual Import
+manual_import_subtitle = Map downloaded video files to the exact movie or episodes before importing into your library.
+manual_import_back = Back to Activity
+manual_import_col_file = File
+manual_import_col_size = Size
+manual_import_col_season = Season
+manual_import_col_episode = Episode
+manual_import_col_include = Import
+manual_import_submit = Import Selected Files
+manual_import_no_files = No video files were found in this download path.
+manual_import_skip = Skip
+
+# Quality profiles, badges, movie monitoring & release filter
+quality_panel_title = Quality Profile
+quality_panel_hint = Select a config.toml quality profile override for this title.
+quality_profile_default = Global default
+quality_profile_save = Save Profile
+quality_profile_saved = Quality profile updated.
+quality_current_label = Quality: { $quality }
+movie_monitor_on = Monitor Movie
+movie_monitor_off = Monitoring
+movie_monitored_flash = Monitoring '{ $title }'. Mediarr will search automatically once released.
+movie_unmonitored_flash = Stopped monitoring '{ $title }'.
+releases_blocklisted = Blocklisted
+releases_filter_placeholder = Filter releases (e.g. 2160p, HEVC, Dual)...
+releases_hide_rejected = Hide rejected
+releases_filter_all = All
+admin_status_quality_profiles = Quality Profiles
+admin_status_monitor_all_done = Monitor finished: { $discovered } new ep(s), { $tv_grabbed } TV & { $movie_grabbed } movie grab(s).
