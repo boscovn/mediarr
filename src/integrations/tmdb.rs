@@ -132,6 +132,7 @@ pub struct MediaSummary {
     pub backdrop_path: Option<String>,
     pub vote_average: f64,
     pub original_language: Option<String>,
+    pub genre_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -281,6 +282,8 @@ struct RawMultiItem {
     vote_average: f64,
     #[serde(default)]
     original_language: Option<String>,
+    #[serde(default)]
+    genre_ids: Vec<i64>,
 }
 
 impl TmdbClient {
@@ -514,11 +517,33 @@ impl TmdbClient {
         .await
     }
 
+    pub async fn movie_similar(&self, tmdb_id: i64) -> anyhow::Result<Vec<MediaSummary>> {
+        self.cached_list(
+            format!("movie_similar:{tmdb_id}"),
+            CACHE_TTL_RECOMMENDATIONS,
+            &format!("/movie/{tmdb_id}/similar"),
+            &[],
+            Some(MediaKind::Movie),
+        )
+        .await
+    }
+
     pub async fn tv_recommendations(&self, tmdb_id: i64) -> anyhow::Result<Vec<MediaSummary>> {
         self.cached_list(
             format!("tv_recs:{tmdb_id}"),
             CACHE_TTL_RECOMMENDATIONS,
             &format!("/tv/{tmdb_id}/recommendations"),
+            &[],
+            Some(MediaKind::Tv),
+        )
+        .await
+    }
+
+    pub async fn tv_similar(&self, tmdb_id: i64) -> anyhow::Result<Vec<MediaSummary>> {
+        self.cached_list(
+            format!("tv_similar:{tmdb_id}"),
+            CACHE_TTL_RECOMMENDATIONS,
+            &format!("/tv/{tmdb_id}/similar"),
             &[],
             Some(MediaKind::Tv),
         )
@@ -731,6 +756,7 @@ fn map_item(item: RawMultiItem, forced_kind: Option<MediaKind>) -> Option<MediaS
         backdrop_path: item.backdrop_path,
         vote_average: item.vote_average,
         original_language: item.original_language,
+        genre_ids: item.genre_ids,
     })
 }
 

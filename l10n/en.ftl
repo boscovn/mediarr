@@ -386,6 +386,7 @@ tv_search_missing_none = No wanted aired episodes needed searching right now.
 
 # Discover tabs & recommendations
 discover_tab_trending = Trending
+discover_tab_for_you = For You
 discover_tab_popular = Popular
 discover_tab_upcoming = Upcoming
 discover_tab_top_rated = Top Rated
@@ -395,6 +396,26 @@ discover_upcoming_movies = Upcoming Movies
 discover_on_the_air_tv = On The Air Series
 discover_top_rated_movies = Top Rated Movies
 discover_top_rated_tv = Top Rated Series
+discover_for_you_featured = Picked for you
+discover_for_you_movies = Recommended Movies
+discover_for_you_tv = Recommended Series
+discover_for_you_movies_hint =
+    { $count ->
+        [one] Based on { $count } movie in your library
+       *[other] Based on { $count } movies in your library
+    }
+discover_for_you_tv_hint =
+    { $count ->
+        [one] Based on { $count } series in your library
+       *[other] Based on { $count } series in your library
+    }
+discover_for_you_empty_title = Build your library for tailored picks
+discover_for_you_empty_body = Once you have movies or series in your library or requests, Mediarr analyzes your collection to suggest new titles you do not have yet.
+discover_for_you_none = No new suggestions found outside your current library right now. Try browsing Trending or adding a few more titles.
+discover_for_you_browse_trending = Browse Trending
+discover_because_one = Because you have { $title }
+discover_because_two = Because you have { $first } & { $second }
+discover_because_many = Because you have { $first } + { $extra } more
 detail_recommendations = Recommended Similar Titles
 
 # Library / Movies / TV filter, sort & pagination

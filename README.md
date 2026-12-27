@@ -37,6 +37,24 @@ Full deployment, configuration, and operations guides live in the **[Mediarr Doc
 - **Guides**: [Authentication (Local & OIDC)](https://boscovn.github.io/mediarr/guides/authentication.html) · [Reverse Proxies & UDS](https://boscovn.github.io/mediarr/guides/reverse-proxy.html) · [Notifications (ntfy & Jellyfin)](https://boscovn.github.io/mediarr/guides/notifications.html)
 - **Operations**: [Healthchecks, Backups & Upgrading](https://boscovn.github.io/mediarr/operations/maintenance.html)
 
+### Nix Binary Cache (Cachix)
+
+Prebuilt `x86_64-linux` and `aarch64-linux` Nix outputs are cached on Cachix:
+
+- **URL**: `https://mediarr.cachix.org`
+- **Public key**: `mediarr.cachix.org-1:3rPq+TKsHDcHyyIw6VPfTIy1z6UQ+mgijw89PsSLyg4=`
+
+```nix
+nix.settings = {
+  extra-substituters = [ "https://mediarr.cachix.org" ];
+  extra-trusted-public-keys = [
+    "mediarr.cachix.org-1:3rPq+TKsHDcHyyIw6VPfTIy1z6UQ+mgijw89PsSLyg4="
+  ];
+};
+```
+
+For standalone Nix, run `cachix use mediarr` or pass `--accept-flake-config` to `nix build` / `nix develop`.
+
 ## Development
 
 Mediarr uses Nix Flakes + [`tack`](https://github.com/manic-systems/tack) + [`devenv.sh`](https://devenv.sh) to provision Rust, Tailwind CSS v4, SQLite, and a local qBittorrent instance:

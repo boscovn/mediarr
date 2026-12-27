@@ -386,6 +386,7 @@ tv_search_missing_none = No hay episodios emitidos pendientes de búsqueda ahora
 
 # Discover tabs & recommendations
 discover_tab_trending = Tendencias
+discover_tab_for_you = Para ti
 discover_tab_popular = Populares
 discover_tab_upcoming = Próximos
 discover_tab_top_rated = Mejor valorados
@@ -395,6 +396,26 @@ discover_upcoming_movies = Próximos estrenos
 discover_on_the_air_tv = Series en emisión
 discover_top_rated_movies = Películas mejor valoradas
 discover_top_rated_tv = Series mejor valoradas
+discover_for_you_featured = Elegido para ti
+discover_for_you_movies = Películas recomendadas
+discover_for_you_tv = Series recomendadas
+discover_for_you_movies_hint =
+    { $count ->
+        [one] Basado en { $count } película de tu biblioteca
+       *[other] Basado en { $count } películas de tu biblioteca
+    }
+discover_for_you_tv_hint =
+    { $count ->
+        [one] Basado en { $count } serie de tu biblioteca
+       *[other] Basado en { $count } series de tu biblioteca
+    }
+discover_for_you_empty_title = Añade títulos para recibir recomendaciones
+discover_for_you_empty_body = Cuando tengas películas o series en tu biblioteca o solicitudes, Mediarr analizará tu colección para sugerirte nuevos títulos que aún no tienes.
+discover_for_you_none = No se encontraron nuevas sugerencias fuera de tu biblioteca actual. Prueba a explorar Tendencias o añade algunos títulos más.
+discover_for_you_browse_trending = Ver tendencias
+discover_because_one = Porque tienes { $title }
+discover_because_two = Porque tienes { $first } y { $second }
+discover_because_many = Porque tienes { $first } + { $extra } más
 detail_recommendations = Títulos similares recomendados
 
 # Library / Movies / TV filter, sort & pagination

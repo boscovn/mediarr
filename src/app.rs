@@ -42,6 +42,7 @@ use crate::db::media;
 use crate::i18n::{LOCALE_COOKIE_NAME, LocaleLayer, parse_supported_locale, t};
 use crate::integrations::tmdb::{MediaKind, MediaSummary};
 use crate::services::auth::{MediarrCookieTokenStore, require_user};
+use crate::services::recommendations;
 use crate::state::AppState;
 
 const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="0.5" y="0.5" width="31" height="31" rx="7" fill="#111114" stroke="#27272a" stroke-width="1"/><path fill="#f4f4f5" fill-rule="evenodd" d="M5 8h4.5v16H5V8zm1.25 1.6v2.4h2V9.6h-2zm0 5.2v2.4h2v-2.4h-2zm0 5.2v2.4h2V20h-2z"/><path fill="#f4f4f5" fill-rule="evenodd" d="M22.5 8H27v16h-4.5V8zm1.25 1.6v2.4h2V9.6h-2zm0 5.2v2.4h2v-2.4h-2zm0 5.2v2.4h2V20h-2z"/><path fill="none" stroke="#f4f4f5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M23 9.3l-5.8 4.2"/><path fill="none" stroke="#f4f4f5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M9 9.3l9.7 6.7-5 3.6v-5.7"/><polygon points="14.6,13.5 18.6,16.1 14.6,18.7" fill="#f59e0b"/></svg>"##;
@@ -402,6 +403,27 @@ struct DiscoverQuery {
     tab: Option<String>,
 }
 
+fn format_recommendation_reason(cx: &Cx, matched_seeds: &[String]) -> Option<String> {
+    match matched_seeds {
+        [] => None,
+        [only] => Some(
+            t!(discover_because_one, title: only.as_str())
+                .resolve(cx)
+                .into_owned(),
+        ),
+        [first, second] => Some(
+            t!(discover_because_two, first: first.as_str(), second: second.as_str())
+                .resolve(cx)
+                .into_owned(),
+        ),
+        [first, rest @ ..] => Some(
+            t!(discover_because_many, first: first.as_str(), extra: rest.len() as i64)
+                .resolve(cx)
+                .into_owned(),
+        ),
+    }
+}
+
 #[page(with(Metadata::new().title(t!(title_discover))))]
 pub async fn discover(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
@@ -409,13 +431,64 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
 
     let q = query_params::<DiscoverQuery>(cx).ok();
     let active_tab = match q.and_then(|q| q.tab.clone()).as_deref() {
+        Some("for_you") => "for_you",
         Some("popular") => "popular",
         Some("upcoming") => "upcoming",
         Some("top_rated") => "top_rated",
         _ => "trending",
     };
 
-    let (movies_list, tv_list, tmdb_error) = if state.tmdb.is_configured() {
+    let mut movie_reasons: HashMap<i64, String> = HashMap::new();
+    let mut tv_reasons: HashMap<i64, String> = HashMap::new();
+    let mut for_you_empty_library = false;
+    let mut for_you_movie_hint: Option<String> = None;
+    let mut for_you_tv_hint: Option<String> = None;
+
+    let (movies_list, tv_list, tmdb_error) = if !state.tmdb.is_configured() {
+        (
+            Vec::new(),
+            Vec::new(),
+            Some(t!(discover_tmdb_missing).resolve(cx).into_owned()),
+        )
+    } else if active_tab == "for_you" {
+        let recs = recommendations::infer_collection_recommendations(
+            state,
+            user.id,
+            recommendations::DEFAULT_RECOMMENDATION_LIMIT,
+        )
+        .await;
+        for_you_empty_library = recs.is_empty_library();
+        if recs.movie_library_count > 0 {
+            for_you_movie_hint = Some(
+                t!(discover_for_you_movies_hint, count: recs.movie_library_count as i64)
+                    .resolve(cx)
+                    .into_owned(),
+            );
+        }
+        if recs.tv_library_count > 0 {
+            for_you_tv_hint = Some(
+                t!(discover_for_you_tv_hint, count: recs.tv_library_count as i64)
+                    .resolve(cx)
+                    .into_owned(),
+            );
+        }
+
+        let mut movies = Vec::with_capacity(recs.movies.len());
+        for rec in recs.movies {
+            if let Some(reason) = format_recommendation_reason(cx, &rec.matched_seeds) {
+                movie_reasons.insert(rec.summary.tmdb_id, reason);
+            }
+            movies.push(rec.summary);
+        }
+        let mut tv = Vec::with_capacity(recs.tv.len());
+        for rec in recs.tv {
+            if let Some(reason) = format_recommendation_reason(cx, &rec.matched_seeds) {
+                tv_reasons.insert(rec.summary.tmdb_id, reason);
+            }
+            tv.push(rec.summary);
+        }
+        (movies, tv, recs.error)
+    } else {
         let fetched = match active_tab {
             "popular" => tokio::try_join!(state.tmdb.popular_movies(), state.tmdb.popular_tv()),
             "upcoming" => {
@@ -430,21 +503,17 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
             Ok((m, t)) => (m, t, None),
             Err(err) => (Vec::new(), Vec::new(), Some(err.to_string())),
         }
-    } else {
-        (
-            Vec::new(),
-            Vec::new(),
-            Some(t!(discover_tmdb_missing).resolve(cx).into_owned()),
-        )
     };
 
     let movie_heading = match active_tab {
+        "for_you" => t!(discover_for_you_movies).resolve(cx).into_owned(),
         "popular" => t!(discover_popular_movies).resolve(cx).into_owned(),
         "upcoming" => t!(discover_upcoming_movies).resolve(cx).into_owned(),
         "top_rated" => t!(discover_top_rated_movies).resolve(cx).into_owned(),
         _ => t!(discover_trending_movies).resolve(cx).into_owned(),
     };
     let tv_heading = match active_tab {
+        "for_you" => t!(discover_for_you_tv).resolve(cx).into_owned(),
         "popular" => t!(discover_popular_tv).resolve(cx).into_owned(),
         "upcoming" => t!(discover_on_the_air_tv).resolve(cx).into_owned(),
         "top_rated" => t!(discover_top_rated_tv).resolve(cx).into_owned(),
@@ -455,6 +524,7 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
             "trending",
             t!(discover_tab_trending).resolve(cx).into_owned(),
         ),
+        ("for_you", t!(discover_tab_for_you).resolve(cx).into_owned()),
         ("popular", t!(discover_tab_popular).resolve(cx).into_owned()),
         (
             "upcoming",
@@ -465,6 +535,12 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
             t!(discover_tab_top_rated).resolve(cx).into_owned(),
         ),
     ];
+
+    let max_cards = if active_tab == "for_you" {
+        recommendations::DEFAULT_RECOMMENDATION_LIMIT
+    } else {
+        12
+    };
 
     let movie_ids: Vec<i64> = movies_list.iter().map(|m| m.tmdb_id).collect();
     let tv_ids: Vec<i64> = tv_list.iter().map(|t| t.tmdb_id).collect();
@@ -478,21 +554,34 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
     let hero = movies_list
         .iter()
         .find(|m| m.backdrop_path.is_some())
+        .or_else(|| tv_list.iter().find(|t| t.backdrop_path.is_some()))
         .or_else(|| movies_list.first())
+        .or_else(|| tv_list.first())
         .cloned();
     let hero_backdrop = hero
         .as_ref()
         .and_then(|h| state.tmdb.backdrop_url(h.backdrop_path.as_deref()));
-    let hero_href = hero.as_ref().map(|h| {
-        href!(
+    let hero_href = hero.as_ref().map(|h| match h.kind {
+        MediaKind::Movie => href!(
             crate::app::movie::tmdb_id::page,
             crate::app::movie::tmdb_id::tmdb_id: h.tmdb_id,
         )
-        .resolve(cx)
+        .resolve(cx),
+        MediaKind::Tv => href!(
+            crate::app::tv::tmdb_id::page,
+            crate::app::tv::tmdb_id::tmdb_id: h.tmdb_id,
+        )
+        .resolve(cx),
     });
-    let hero_status = hero
-        .as_ref()
-        .and_then(|h| movie_statuses.get(&h.tmdb_id).cloned());
+    let hero_status = hero.as_ref().and_then(|h| match h.kind {
+        MediaKind::Movie => movie_statuses.get(&h.tmdb_id).cloned(),
+        MediaKind::Tv => tv_statuses.get(&h.tmdb_id).cloned(),
+    });
+    let hero_reason = hero.as_ref().and_then(|h| match h.kind {
+        MediaKind::Movie => movie_reasons.get(&h.tmdb_id).cloned(),
+        MediaKind::Tv => tv_reasons.get(&h.tmdb_id).cloned(),
+    });
+    let trending_href = href!(discover).resolve(cx);
 
     Ok(view! {
         app_shell(
@@ -504,9 +593,9 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                 >
                     for (key, label) in discover_tabs {
                         let tab_href = if key == "trending" {
-                            href!(discover).resolve(cx)
+                            trending_href.clone()
                         } else {
-                            format!("{}?tab={key}", href!(discover).resolve(cx))
+                            format!("{trending_href}?tab={key}")
                         };
                         <a
                             href=(tab_href)
@@ -546,10 +635,21 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                                     class="flex flex-wrap items-center gap-2 text-xs text-zinc-300"
                                 >
                                     <span
-                                        class="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-100 backdrop-blur-sm"
+                                        class=(class!(
+                                            "rounded-md px-2 py-0.5 text-[11px] font-medium backdrop-blur-sm",
+                                            "bg-amber-400/15 text-amber-300 ring-1 ring-amber-400/30" if active_tab
+                                                == "for_you" else "bg-white/10 text-zinc-100",
+                                        ))
                                     >
-                                        (t!(discover_featured))
+                                        if active_tab == "for_you" {
+                                            (t!(discover_for_you_featured))
+                                        } else {
+                                            (t!(discover_featured))
+                                        }
                                     </span>
+                                    if let Some(ref reason) = hero_reason {
+                                        <span class="text-xs text-amber-200/90">(reason)</span>
+                                    }
                                     if let Some(y) = feat.year {
                                         <span class="font-mono tabular-nums">(y)</span>
                                     }
@@ -598,9 +698,46 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                     alert_box(kind: "warning", message: &err)
                 }
 
+                if active_tab == "for_you"
+                    && state.tmdb.is_configured()
+                    && movies_list.is_empty()
+                    && tv_list.is_empty() {
+                    <section
+                        class="rounded-2xl border border-zinc-800/80 bg-zinc-900/40 px-6 py-10 text-center"
+                    >
+                        <div class="mx-auto max-w-md space-y-3">
+                            <h2
+                                class="text-base font-semibold tracking-tight text-zinc-100"
+                            >
+                                if for_you_empty_library {
+                                    (t!(discover_for_you_empty_title))
+                                } else {
+                                    (t!(discover_tab_for_you))
+                                }
+                            </h2>
+                            <p class="text-sm leading-relaxed text-zinc-400">
+                                if for_you_empty_library {
+                                    (t!(discover_for_you_empty_body))
+                                } else {
+                                    (t!(discover_for_you_none))
+                                }
+                            </p>
+                            <div class="pt-1">
+                                <a
+                                    href=(&trending_href)
+                                    class="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-4 py-2 text-xs font-medium text-zinc-950 transition hover:bg-white"
+                                >
+                                    <span>(t!(discover_for_you_browse_trending))</span>
+                                    <span>"→"</span>
+                                </a>
+                            </div>
+                        </div>
+                    </section>
+                }
+
                 if !movies_list.is_empty() {
                     <section class="space-y-4">
-                        <div class="flex items-center justify-between">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
                             <h2
                                 class="text-base font-semibold tracking-tight text-zinc-100"
                             >
@@ -610,18 +747,30 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                                 <span class="font-mono text-xs tabular-nums text-zinc-500">
                                     (t!(discover_this_week))
                                 </span>
+                            } else if let Some(ref hint) = for_you_movie_hint {
+                                <span class="text-xs text-zinc-400">(hint)</span>
                             }
                         </div>
                         <div
                             class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
                         >
-                            for item in movies_list.iter().take(12) {
-                                media_card(
-                                    item: item,
-                                    local_status: movie_statuses
-                                        .get(&item.tmdb_id)
-                                        .map(String::as_str)
-                                )
+                            for item in movies_list.iter().take(max_cards) {
+                                <div class="flex flex-col">
+                                    media_card(
+                                        item: item,
+                                        local_status: movie_statuses
+                                            .get(&item.tmdb_id)
+                                            .map(String::as_str)
+                                    )
+                                    if let Some(reason) = movie_reasons.get(&item.tmdb_id) {
+                                        <p
+                                            title=(reason)
+                                            class="mt-1 line-clamp-1 text-[11px] text-amber-300/80"
+                                        >
+                                            (reason)
+                                        </p>
+                                    }
+                                </div>
                             }
                         </div>
                     </section>
@@ -629,7 +778,7 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
 
                 if !tv_list.is_empty() {
                     <section class="space-y-4">
-                        <div class="flex items-center justify-between">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
                             <h2
                                 class="text-base font-semibold tracking-tight text-zinc-100"
                             >
@@ -639,18 +788,30 @@ pub async fn discover(cx: &Cx) -> Result<impl View> {
                                 <span class="font-mono text-xs tabular-nums text-zinc-500">
                                     (t!(discover_this_week))
                                 </span>
+                            } else if let Some(ref hint) = for_you_tv_hint {
+                                <span class="text-xs text-zinc-400">(hint)</span>
                             }
                         </div>
                         <div
                             class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
                         >
-                            for item in tv_list.iter().take(12) {
-                                media_card(
-                                    item: item,
-                                    local_status: tv_statuses
-                                        .get(&item.tmdb_id)
-                                        .map(String::as_str)
-                                )
+                            for item in tv_list.iter().take(max_cards) {
+                                <div class="flex flex-col">
+                                    media_card(
+                                        item: item,
+                                        local_status: tv_statuses
+                                            .get(&item.tmdb_id)
+                                            .map(String::as_str)
+                                    )
+                                    if let Some(reason) = tv_reasons.get(&item.tmdb_id) {
+                                        <p
+                                            title=(reason)
+                                            class="mt-1 line-clamp-1 text-[11px] text-amber-300/80"
+                                        >
+                                            (reason)
+                                        </p>
+                                    }
+                                </div>
                             }
                         </div>
                     </section>

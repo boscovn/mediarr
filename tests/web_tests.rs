@@ -2392,3 +2392,189 @@ preferred_resolutions = ["2160p", "1080p"]
 
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn discover_for_you_tab_infers_tastes_from_collection_and_handles_empty_library() {
+    let tmdb_srv = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/movie/438631/recommendations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [
+                {
+                    "id": 335984,
+                    "title": "Blade Runner 2049",
+                    "overview": "Already owned.",
+                    "release_date": "2017-10-04",
+                    "vote_average": 8.0,
+                    "original_language": "en",
+                    "genre_ids": [878]
+                },
+                {
+                    "id": 329865,
+                    "title": "Arrival",
+                    "overview": "First contact linguistics.",
+                    "release_date": "2016-11-10",
+                    "backdrop_path": "/arrival-bg.jpg",
+                    "vote_average": 7.9,
+                    "original_language": "en",
+                    "genre_ids": [878, 18]
+                }
+            ]
+        })))
+        .mount(&tmdb_srv)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/movie/335984/recommendations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [
+                {
+                    "id": 329865,
+                    "title": "Arrival",
+                    "overview": "First contact linguistics.",
+                    "release_date": "2016-11-10",
+                    "backdrop_path": "/arrival-bg.jpg",
+                    "vote_average": 7.9,
+                    "original_language": "en",
+                    "genre_ids": [878, 18]
+                }
+            ]
+        })))
+        .mount(&tmdb_srv)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/tv/95396/recommendations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [
+                {
+                    "id": 70523,
+                    "name": "Dark",
+                    "overview": "German sci-fi thriller.",
+                    "first_air_date": "2017-12-01",
+                    "vote_average": 8.4,
+                    "original_language": "de",
+                    "genre_ids": [18, 9648]
+                }
+            ]
+        })))
+        .mount(&tmdb_srv)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.auth.secure_cookies = false;
+    cfg.metadata.tmdb.api_key = "tmdb-key".into();
+    cfg.metadata.tmdb.base_url = tmdb_srv.uri();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.downloads.qbittorrent.url = String::new();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+    let router = app::build_router(state, None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server_handle = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::builder()
+        .cookie_provider(Arc::new(Jar::default()))
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+    assert_eq!(
+        client
+            .post(format!("{base}/register"))
+            .header("Origin", &base)
+            .form(&[
+                ("email", "taste@test.local"),
+                ("username", "tasteuser"),
+                ("password", "supersecret99"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+
+    // 1. Empty library shows helpful onboarding prompt on /?tab=for_you
+    let empty_html = client
+        .get(format!("{base}/?tab=for_you"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(empty_html.contains("Build your library for tailored picks"));
+    assert!(empty_html.contains("Browse Trending"));
+
+    // 2. Seed library with 2 movies and 1 TV show
+    for (tmdb_id, title, year) in [(438631, "Dune", 2021), (335984, "Blade Runner 2049", 2017)] {
+        let m = mediarr::db::media::upsert_movie(
+            &pool,
+            &mediarr::db::media::UpsertMovie {
+                tmdb_id,
+                imdb_id: None,
+                title: title.into(),
+                original_title: None,
+                original_language: Some("en".into()),
+                overview: String::new(),
+                release_date: Some(format!("{year}-01-01")),
+                year: Some(year),
+                poster_path: None,
+                backdrop_path: None,
+                runtime_minutes: None,
+            },
+        )
+        .await
+        .unwrap();
+        mediarr::db::media::update_movie_status(&pool, m.id, "available", None)
+            .await
+            .unwrap();
+    }
+    mediarr::db::media::upsert_tv_show(
+        &pool,
+        &mediarr::db::media::UpsertTvShow {
+            tmdb_id: 95396,
+            imdb_id: None,
+            title: "Severance".into(),
+            original_name: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            first_air_date: Some("2022-02-18".into()),
+            year: Some(2022),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: Some("Returning Series".into()),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 3. /?tab=for_you now infers movies & TV picks with seed attribution and excludes owned titles
+    let recs_html = client
+        .get(format!("{base}/?tab=for_you"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(recs_html.contains("Picked for you"));
+    assert!(recs_html.contains("Recommended Movies"));
+    assert!(recs_html.contains("Recommended Series"));
+    assert!(recs_html.contains("Arrival"));
+    assert!(recs_html.contains("Dark"));
+    assert!(recs_html.contains("Because you have"));
+    assert!(recs_html.contains("Based on 2 movies in your library"));
+    assert!(recs_html.contains("Based on 1 series in your library"));
+    assert!(
+        !recs_html.contains("/movie/335984"),
+        "already-owned Blade Runner 2049 should not be recommended as a card link"
+    );
+
+    server_handle.abort();
+}

@@ -124,6 +124,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     backdrop_path: m.backdrop_path,
                     vote_average: 0.0,
                     original_language: m.original_language,
+                    genre_ids: Vec::new(),
                 },
                 status,
             )
@@ -146,6 +147,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     backdrop_path: t.backdrop_path,
                     vote_average: 0.0,
                     original_language: t.original_language,
+                    genre_ids: Vec::new(),
                 },
                 status,
                 monitored,

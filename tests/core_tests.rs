@@ -5828,3 +5828,251 @@ async fn anime_absolute_episode_and_manual_import_with_quality_recording() {
         .unwrap();
     assert_eq!(s2e2.status, "available");
 }
+
+#[test]
+fn taste_recommendations_rank_by_consensus_exclude_owned_and_apply_language_affinity() {
+    use std::collections::HashSet;
+
+    use mediarr::integrations::tmdb::MediaSummary;
+    use mediarr::services::recommendations::{
+        RecommendationSeed, compute_language_shares, rank_recommendations, select_diverse_seeds,
+    };
+
+    let make_movie = |id: i64, title: &str, vote: f64, lang: &str, genres: Vec<i64>| MediaSummary {
+        tmdb_id: id,
+        kind: MediaKind::Movie,
+        title: title.into(),
+        overview: String::new(),
+        year: Some(2020),
+        poster_path: None,
+        backdrop_path: None,
+        vote_average: vote,
+        original_language: Some(lang.into()),
+        genre_ids: genres,
+    };
+
+    let seeds = vec![
+        RecommendationSeed {
+            tmdb_id: 10,
+            title: "Dune".into(),
+            weight: 1.35,
+        },
+        RecommendationSeed {
+            tmdb_id: 20,
+            title: "Blade Runner 2049".into(),
+            weight: 1.20,
+        },
+    ];
+
+    let seed_candidates = vec![
+        (
+            10,
+            vec![
+                make_movie(20, "Blade Runner 2049", 8.0, "en", vec![878]), // already owned
+                make_movie(101, "Solo Hit", 8.5, "fr", vec![18]),
+                make_movie(102, "Arrival", 7.9, "en", vec![878, 18]),
+            ],
+        ),
+        (
+            20,
+            vec![
+                make_movie(103, "Japanese Sci-Fi", 7.8, "ja", vec![878]),
+                make_movie(102, "Arrival", 7.9, "en", vec![878, 18]),
+            ],
+        ),
+    ];
+
+    let owned: HashSet<i64> = [10, 20].into_iter().collect();
+    let lang_shares = compute_language_shares([Some("en"), Some("en"), Some("ja")].into_iter());
+
+    let ranked = rank_recommendations(&seeds, &seed_candidates, &owned, &lang_shares, 10);
+    assert!(
+        ranked.iter().all(|r| !owned.contains(&r.summary.tmdb_id)),
+        "owned library titles must be excluded"
+    );
+    assert_eq!(ranked.len(), 3);
+    assert_eq!(
+        ranked[0].summary.title, "Arrival",
+        "multi-seed consensus candidate should rank first"
+    );
+    assert_eq!(ranked[0].matched_seeds.len(), 2);
+    assert!(ranked[0].matched_seeds.contains(&"Dune".to_string()));
+    assert!(
+        ranked[0]
+            .matched_seeds
+            .contains(&"Blade Runner 2049".to_string())
+    );
+
+    // Diverse seed selection keeps recent items and samples across older entries
+    let many_seeds: Vec<RecommendationSeed> = (1..=20)
+        .map(|i| RecommendationSeed {
+            tmdb_id: i,
+            title: format!("Movie {i}"),
+            weight: 1.0,
+        })
+        .collect();
+    let picked = select_diverse_seeds(many_seeds, 8);
+    assert_eq!(picked.len(), 8);
+    assert_eq!(picked[0].tmdb_id, 1);
+    assert_eq!(picked[4].tmdb_id, 5);
+    assert_eq!(
+        picked.last().unwrap().tmdb_id,
+        20,
+        "should sample all the way to the oldest entries in the library"
+    );
+}
+
+#[tokio::test]
+async fn infer_collection_recommendations_combines_movies_tv_and_similar_fallback() {
+    use mediarr::services::recommendations;
+
+    let tmdb = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/movie/438631/recommendations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [
+                {
+                    "id": 335984,
+                    "title": "Blade Runner 2049",
+                    "overview": "Owned seed.",
+                    "release_date": "2017-10-04",
+                    "vote_average": 8.0,
+                    "original_language": "en",
+                    "genre_ids": [878, 18]
+                },
+                {
+                    "id": 329865,
+                    "title": "Arrival",
+                    "overview": "Linguist meets aliens.",
+                    "release_date": "2016-11-10",
+                    "vote_average": 7.9,
+                    "original_language": "en",
+                    "genre_ids": [878, 18]
+                }
+            ]
+        })))
+        .mount(&tmdb)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/movie/335984/recommendations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [
+                {
+                    "id": 329865,
+                    "title": "Arrival",
+                    "overview": "Linguist meets aliens.",
+                    "release_date": "2016-11-10",
+                    "vote_average": 7.9,
+                    "original_language": "en",
+                    "genre_ids": [878, 18]
+                },
+                {
+                    "id": 264660,
+                    "title": "Ex Machina",
+                    "overview": "AI Turing test.",
+                    "release_date": "2015-01-21",
+                    "vote_average": 7.6,
+                    "original_language": "en",
+                    "genre_ids": [878, 18]
+                }
+            ]
+        })))
+        .mount(&tmdb)
+        .await;
+
+    // Severance has empty /recommendations -> should automatically fall back to /similar
+    Mock::given(method("GET"))
+        .and(path("/tv/95396/recommendations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": []
+        })))
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tv/95396/similar"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [
+                {
+                    "id": 70523,
+                    "name": "Dark",
+                    "overview": "Time travel mystery.",
+                    "first_air_date": "2017-12-01",
+                    "vote_average": 8.4,
+                    "original_language": "de",
+                    "genre_ids": [18, 9648, 10765]
+                }
+            ]
+        })))
+        .mount(&tmdb)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.metadata.tmdb.base_url = tmdb.uri();
+    cfg.metadata.tmdb.api_key = "tmdb-key".into();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+    let user = register_user(&state, "alice@test.local", "alice", "password123", false)
+        .await
+        .unwrap();
+
+    for (tmdb_id, title, year) in [(438631, "Dune", 2021), (335984, "Blade Runner 2049", 2017)] {
+        let m = media::upsert_movie(
+            &pool,
+            &media::UpsertMovie {
+                tmdb_id,
+                imdb_id: None,
+                title: title.into(),
+                original_title: None,
+                original_language: Some("en".into()),
+                overview: String::new(),
+                release_date: Some(format!("{year}-01-01")),
+                year: Some(year),
+                poster_path: None,
+                backdrop_path: None,
+                runtime_minutes: None,
+            },
+        )
+        .await
+        .unwrap();
+        media::update_movie_status(&pool, m.id, "available", None)
+            .await
+            .unwrap();
+    }
+
+    media::upsert_tv_show(
+        &pool,
+        &media::UpsertTvShow {
+            tmdb_id: 95396,
+            imdb_id: None,
+            title: "Severance".into(),
+            original_name: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            first_air_date: Some("2022-02-18".into()),
+            year: Some(2022),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: Some("Returning Series".into()),
+        },
+    )
+    .await
+    .unwrap();
+
+    let recs = recommendations::infer_collection_recommendations(&state, user.id, 12).await;
+    assert!(recs.error.is_none());
+    assert_eq!(recs.movie_library_count, 2);
+    assert_eq!(recs.tv_library_count, 1);
+    assert_eq!(recs.movies.len(), 2);
+    assert_eq!(recs.movies[0].summary.title, "Arrival");
+    assert_eq!(recs.movies[0].matched_seeds.len(), 2);
+    assert!(
+        recs.movies.iter().all(|m| m.summary.tmdb_id != 335984),
+        "owned movie must not be suggested"
+    );
+    assert_eq!(recs.tv.len(), 1);
+    assert_eq!(recs.tv[0].summary.title, "Dark");
+    assert_eq!(recs.tv[0].matched_seeds, vec!["Severance".to_string()]);
+}

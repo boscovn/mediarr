@@ -5,6 +5,7 @@ pub mod languages;
 pub mod monitor;
 pub mod notifications;
 pub mod oidc;
+pub mod recommendations;
 pub mod requests;
 pub mod scorer;
 pub mod worker;

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqlitePool};
 
@@ -400,6 +402,36 @@ pub async fn list_tv_show_ids_for_user(
     .fetch_all(pool)
     .await?;
     Ok(ids)
+}
+
+/// Returns `(movie_tmdb_ids, tv_tmdb_ids)` requested (non-declined) by the given user.
+pub async fn list_requested_tmdb_ids_for_user(
+    pool: &SqlitePool,
+    user_id: i64,
+) -> anyhow::Result<(HashSet<i64>, HashSet<i64>)> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT DISTINCT media_type, tmdb_id
+         FROM media_requests
+         WHERE user_id = ? AND status != 'declined'",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut movies = HashSet::new();
+    let mut tv = HashSet::new();
+    for (media_type, tmdb_id) in rows {
+        match media_type.as_str() {
+            "movie" => {
+                movies.insert(tmdb_id);
+            }
+            "tv" => {
+                tv.insert(tmdb_id);
+            }
+            _ => {}
+        }
+    }
+    Ok((movies, tv))
 }
 
 pub async fn count_for_tv_show(pool: &SqlitePool, tv_show_id: i64) -> anyhow::Result<i64> {

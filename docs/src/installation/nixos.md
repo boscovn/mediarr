@@ -27,7 +27,12 @@ In your NixOS `flake.nix`:
 
 ## Binary Cache (Cachix)
 
-Prebuilt `x86_64-linux` and `aarch64-linux` binaries are published to `mediarr.cachix.org`. Add it to your NixOS configuration to skip compiling Rust from source during `nixos-rebuild`:
+Prebuilt `x86_64-linux` and `aarch64-linux` binaries are published to Cachix:
+
+- **Substituter URL**: `https://mediarr.cachix.org`
+- **Public key**: `mediarr.cachix.org-1:3rPq+TKsHDcHyyIw6VPfTIy1z6UQ+mgijw89PsSLyg4=`
+
+Add it to your NixOS configuration to skip compiling Rust from source during `nixos-rebuild`:
 
 ```nix
 nix.settings = {
@@ -36,6 +41,13 @@ nix.settings = {
     "mediarr.cachix.org-1:3rPq+TKsHDcHyyIw6VPfTIy1z6UQ+mgijw89PsSLyg4="
   ];
 };
+```
+
+For standalone Nix (non-NixOS) or one-off flake commands, configure it via `cachix use mediarr`, add the keys to `~/.config/nix/nix.conf`, or pass `--accept-flake-config` (the cache is already declared in `flake.nix`'s `nixConfig`):
+
+```ini
+extra-substituters = https://mediarr.cachix.org
+extra-trusted-public-keys = mediarr.cachix.org-1:3rPq+TKsHDcHyyIw6VPfTIy1z6UQ+mgijw89PsSLyg4=
 ```
 
 ## Enabling `services.mediarr`
