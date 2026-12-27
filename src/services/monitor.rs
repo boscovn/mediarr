@@ -45,6 +45,7 @@ pub struct EpisodeSearchSummary {
     pub shows_checked: usize,
     pub episodes_searched: usize,
     pub torrents_grabbed: usize,
+    pub upgrades_grabbed: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -706,7 +707,37 @@ async fn search_wanted_for_show_inner(
             .push(ep);
     }
 
-    if wanted_by_season.is_empty() {
+    let upgrade_until_score = state
+        .config
+        .indexers
+        .resolved_profile(show.quality_profile.as_deref())
+        .and_then(|(_, profile)| {
+            profile
+                .upgrade_allowed
+                .then_some(profile.upgrade_until_score)
+        });
+
+    let mut upgrade_by_season: BTreeMap<i32, Vec<&Episode>> = BTreeMap::new();
+    if let Some(cutoff_score) = upgrade_until_score {
+        for ep in &episodes {
+            if !ep.monitored || ep.status != "available" {
+                continue;
+            }
+            if active_season_packs.contains(&ep.season_number)
+                || active_ep_dls.contains(&(ep.season_number, ep.episode_number))
+            {
+                continue;
+            }
+            if ep.quality_score.unwrap_or(0) < cutoff_score {
+                upgrade_by_season
+                    .entry(ep.season_number)
+                    .or_default()
+                    .push(ep);
+            }
+        }
+    }
+
+    if wanted_by_season.is_empty() && upgrade_by_season.is_empty() {
         return Ok(summary);
     }
 
@@ -859,6 +890,205 @@ async fn search_wanted_for_show_inner(
         }
     }
 
+    // Quality upgrade pass for available, monitored TV episodes/seasons under an upgrade-enabled profile.
+    if upgrade_until_score.is_some() {
+        for (season_num, upgrade_eps) in upgrade_by_season {
+            if *consecutive_errors >= MAX_CONSECUTIVE_SEARCH_ERRORS {
+                break;
+            }
+            let season_monitored = seasons
+                .iter()
+                .any(|s| s.season_number == season_num && s.monitored);
+            let season_eps: Vec<&Episode> = episodes
+                .iter()
+                .filter(|e| e.season_number == season_num)
+                .collect();
+
+            let eligible_for_pack_upgrade = season_monitored
+                && season_eps.len() > 1
+                && upgrade_eps.len() == season_eps.len()
+                && season_eps
+                    .iter()
+                    .all(|e| e.monitored && e.status == "available");
+
+            if eligible_for_pack_upgrade {
+                let max_current_score = upgrade_eps
+                    .iter()
+                    .map(|e| e.quality_score.unwrap_or(0))
+                    .max()
+                    .unwrap_or(0);
+                let bl =
+                    blocklist::blocklist_set_for_tv(&state.db, show.id, Some(season_num), None)
+                        .await
+                        .unwrap_or_default();
+                match requests::search_tv_releases_ex(
+                    state,
+                    &show.title,
+                    show.original_name.as_deref(),
+                    season_num,
+                    None,
+                    show.imdb_id.as_deref(),
+                    show.original_language.as_deref(),
+                    &lang_pref,
+                    show.quality_profile.as_deref(),
+                    Some(&bl),
+                )
+                .await
+                {
+                    Ok(scored) => {
+                        *consecutive_errors = 0;
+                        if let Some(best) = scored.iter().find(|r| {
+                            !r.rejected
+                                && r.meta.is_season_pack
+                                && !r.meta.is_multi_season
+                                && r.meta.season == Some(season_num)
+                        }) && best.score >= max_current_score + UPGRADE_SCORE_MARGIN
+                        {
+                            let target = GrabTarget {
+                                media_type: "tv".to_string(),
+                                movie_id: None,
+                                tv_show_id: Some(show.id),
+                                season_number: Some(season_num),
+                                episode_number: None,
+                                request_id: None,
+                            };
+                            let quality_label = best.meta.quality_label();
+                            match requests::grab_release_with_quality(
+                                state,
+                                target,
+                                &best.release.title,
+                                &best.release.indexer,
+                                best.release.info_hash.as_deref(),
+                                best.release.preferred_download_link().unwrap_or_default(),
+                                best.release.size,
+                                quality_label.as_deref(),
+                                Some(best.score),
+                            )
+                            .await
+                            {
+                                Ok(_) => {
+                                    summary.episodes_searched += upgrade_eps.len();
+                                    summary.torrents_grabbed += 1;
+                                    summary.upgrades_grabbed += 1;
+                                    continue;
+                                }
+                                Err(err) => {
+                                    warn!(
+                                        tv_show_id = show.id,
+                                        season = season_num,
+                                        error = %err,
+                                        "Failed to grab TV season pack upgrade"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        *consecutive_errors += 1;
+                        warn!(
+                            tv_show_id = show.id,
+                            season = season_num,
+                            consecutive_errors = *consecutive_errors,
+                            error = %err,
+                            "TV season pack quality upgrade search failed"
+                        );
+                        if *consecutive_errors >= MAX_CONSECUTIVE_SEARCH_ERRORS {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            for ep in upgrade_eps {
+                if *consecutive_errors >= MAX_CONSECUTIVE_SEARCH_ERRORS {
+                    break;
+                }
+                summary.episodes_searched += 1;
+                let current_score = ep.quality_score.unwrap_or(0);
+                let bl = blocklist::blocklist_set_for_tv(
+                    &state.db,
+                    show.id,
+                    Some(ep.season_number),
+                    Some(ep.episode_number),
+                )
+                .await
+                .unwrap_or_default();
+                match requests::search_tv_releases_ex(
+                    state,
+                    &show.title,
+                    show.original_name.as_deref(),
+                    ep.season_number,
+                    Some(ep.episode_number),
+                    show.imdb_id.as_deref(),
+                    show.original_language.as_deref(),
+                    &lang_pref,
+                    show.quality_profile.as_deref(),
+                    Some(&bl),
+                )
+                .await
+                {
+                    Ok(scored) => {
+                        *consecutive_errors = 0;
+                        let best = scored
+                            .iter()
+                            .find(|r| {
+                                !r.rejected
+                                    && !r.meta.is_season_pack
+                                    && !r.meta.is_multi_season
+                                    && r.meta.season == Some(ep.season_number)
+                                    && r.meta.episode == Some(ep.episode_number)
+                            })
+                            .or_else(|| pick_best_release(&scored));
+                        if let Some(best) = best
+                            && best.score >= current_score + UPGRADE_SCORE_MARGIN
+                        {
+                            let target = GrabTarget {
+                                media_type: "tv".to_string(),
+                                movie_id: None,
+                                tv_show_id: Some(show.id),
+                                season_number: Some(ep.season_number),
+                                episode_number: Some(ep.episode_number),
+                                request_id: None,
+                            };
+                            let quality_label = best.meta.quality_label();
+                            if requests::grab_release_with_quality(
+                                state,
+                                target,
+                                &best.release.title,
+                                &best.release.indexer,
+                                best.release.info_hash.as_deref(),
+                                best.release.preferred_download_link().unwrap_or_default(),
+                                best.release.size,
+                                quality_label.as_deref(),
+                                Some(best.score),
+                            )
+                            .await
+                            .is_ok()
+                            {
+                                summary.torrents_grabbed += 1;
+                                summary.upgrades_grabbed += 1;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        *consecutive_errors += 1;
+                        warn!(
+                            tv_show_id = show.id,
+                            season = ep.season_number,
+                            episode = ep.episode_number,
+                            consecutive_errors = *consecutive_errors,
+                            error = %err,
+                            "TV episode quality upgrade search failed"
+                        );
+                        if *consecutive_errors >= MAX_CONSECUTIVE_SEARCH_ERRORS {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Ok(summary)
 }
 
@@ -915,6 +1145,7 @@ pub async fn search_wanted_episodes_at(
         summary.shows_checked += show_summary.shows_checked;
         summary.episodes_searched += show_summary.episodes_searched;
         summary.torrents_grabbed += show_summary.torrents_grabbed;
+        summary.upgrades_grabbed += show_summary.upgrades_grabbed;
     }
 
     if summary.torrents_grabbed > 0 {

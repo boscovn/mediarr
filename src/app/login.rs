@@ -3,8 +3,9 @@ use topcoat::Result;
 use topcoat::context::{Cx, context};
 use topcoat::metadata::Metadata;
 use topcoat::router::content::Form;
-use topcoat::router::error::{SeeOther, see_other};
-use topcoat::router::{href, page, route};
+use topcoat::router::error::see_other;
+use topcoat::router::response::Response;
+use topcoat::router::{Body, StatusCode, header, href, page, route};
 use topcoat::view::{View, view};
 
 use crate::components::{alert_box, locale_switcher};
@@ -12,6 +13,7 @@ use crate::db::users;
 use crate::i18n::t;
 use crate::services::auth::{authenticate, current_user, start_user_session};
 use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
+use crate::services::rate_limit::login_rate_limit_keys;
 use crate::state::AppState;
 
 #[derive(Deserialize)]
@@ -158,12 +160,27 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     })
 }
 
+fn redirect_response(location: String) -> Result<Response> {
+    Ok(Response::builder()
+        .status(StatusCode::SEE_OTHER)
+        .header(header::LOCATION, location)
+        .body(Body::empty())?)
+}
+
 #[route(POST)]
-pub async fn submit(cx: &Cx, Form(form): Form<LoginForm>) -> Result<SeeOther> {
+pub async fn submit(cx: &Cx, Form(form): Form<LoginForm>) -> Result<Response> {
     let state: &AppState = context(cx);
     if !state.config.auth.local_enabled {
         set_flash(cx, FlashMessage::error(FlashText::LoginLocalDisabled));
-        return Ok(see_other(href!(page).resolve(cx)));
+        return redirect_response(href!(page).resolve(cx));
+    }
+
+    let (rate_keys, acct_key) = login_rate_limit_keys(cx, &form.identifier);
+    if let Some(retry_after) = state.auth_rate_limiter.check(&rate_keys) {
+        return Ok(Response::builder()
+            .status(StatusCode::TOO_MANY_REQUESTS)
+            .header(header::RETRY_AFTER, retry_after.to_string())
+            .body(Body::empty())?);
     }
 
     match authenticate(state, &form.identifier, &form.password)
@@ -171,12 +188,16 @@ pub async fn submit(cx: &Cx, Form(form): Form<LoginForm>) -> Result<SeeOther> {
         .map_err(topcoat::Error::from_anyhow)?
     {
         Some(user) => {
+            if let Some(ref key) = acct_key {
+                state.auth_rate_limiter.clear(key);
+            }
             start_user_session(cx, &user).await?;
-            Ok(see_other(href!(crate::app::discover).resolve(cx)))
+            redirect_response(href!(crate::app::discover).resolve(cx))
         }
         None => {
+            state.auth_rate_limiter.record_attempt(&rate_keys);
             set_flash(cx, FlashMessage::error(FlashText::LoginInvalidCredentials));
-            Ok(see_other(href!(page).resolve(cx)))
+            redirect_response(href!(page).resolve(cx))
         }
     }
 }

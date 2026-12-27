@@ -24,6 +24,7 @@ pub struct Download {
     pub quality_score: Option<i32>,
     pub status: String,
     pub error_message: Option<String>,
+    pub stalled_since: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -53,6 +54,7 @@ pub struct DownloadView {
     pub quality_score: Option<i32>,
     pub status: String,
     pub error_message: Option<String>,
+    pub stalled_since: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -94,7 +96,7 @@ pub async fn create_download_with_quality(
          RETURNING id, media_type, movie_id, tv_show_id, season_number, episode_number, request_id,
                    title, indexer_name, info_hash, tag, download_url, size_bytes, qbittorrent_state,
                    progress, download_speed, eta_seconds, content_path, quality_label, quality_score,
-                   status, error_message, created_at, updated_at",
+                   status, error_message, stalled_since, created_at, updated_at",
     )
     .bind(&input.media_type)
     .bind(input.movie_id)
@@ -119,7 +121,7 @@ pub async fn create_download_with_quality(
          RETURNING id, media_type, movie_id, tv_show_id, season_number, episode_number, request_id,
                    title, indexer_name, info_hash, tag, download_url, size_bytes, qbittorrent_state,
                    progress, download_speed, eta_seconds, content_path, quality_label, quality_score,
-                   status, error_message, created_at, updated_at",
+                   status, error_message, stalled_since, created_at, updated_at",
     )
     .bind(&final_tag)
     .bind(inserted.id)
@@ -134,7 +136,7 @@ pub async fn find_by_id(pool: &SqlitePool, id: i64) -> anyhow::Result<Option<Dow
         "SELECT id, media_type, movie_id, tv_show_id, season_number, episode_number, request_id,
                 title, indexer_name, info_hash, tag, download_url, size_bytes, qbittorrent_state,
                 progress, download_speed, eta_seconds, content_path, quality_label, quality_score,
-                status, error_message, created_at, updated_at
+                status, error_message, stalled_since, created_at, updated_at
          FROM downloads WHERE id = ?",
     )
     .bind(id)
@@ -148,7 +150,7 @@ pub async fn list_active(pool: &SqlitePool) -> anyhow::Result<Vec<Download>> {
         "SELECT id, media_type, movie_id, tv_show_id, season_number, episode_number, request_id,
                 title, indexer_name, info_hash, tag, download_url, size_bytes, qbittorrent_state,
                 progress, download_speed, eta_seconds, content_path, quality_label, quality_score,
-                status, error_message, created_at, updated_at
+                status, error_message, stalled_since, created_at, updated_at
          FROM downloads
          WHERE status IN ('queued', 'downloading', 'completed', 'importing')
          ORDER BY created_at DESC",
@@ -163,7 +165,7 @@ pub async fn list_all(pool: &SqlitePool, limit: i64) -> anyhow::Result<Vec<Downl
         "SELECT id, media_type, movie_id, tv_show_id, season_number, episode_number, request_id,
                 title, indexer_name, info_hash, tag, download_url, size_bytes, qbittorrent_state,
                 progress, download_speed, eta_seconds, content_path, quality_label, quality_score,
-                status, error_message, created_at, updated_at
+                status, error_message, stalled_since, created_at, updated_at
          FROM downloads
          ORDER BY created_at DESC, id DESC
          LIMIT ?",
@@ -185,7 +187,7 @@ pub async fn list_all_with_tmdb(
                 d.title, d.indexer_name, d.info_hash, d.tag, d.download_url, d.size_bytes,
                 d.qbittorrent_state, d.progress, d.download_speed, d.eta_seconds,
                 d.content_path, d.quality_label, d.quality_score, d.status, d.error_message,
-                d.created_at, d.updated_at
+                d.stalled_since, d.created_at, d.updated_at
          FROM downloads d
          LEFT JOIN movies m ON m.id = d.movie_id
          LEFT JOIN tv_shows t ON t.id = d.tv_show_id
@@ -234,6 +236,34 @@ pub async fn update_progress_full(
     content_path: Option<&str>,
     status: &str,
 ) -> anyhow::Result<()> {
+    update_progress_with_stall(
+        pool,
+        download_id,
+        info_hash,
+        qbittorrent_state,
+        progress,
+        download_speed,
+        eta_seconds,
+        content_path,
+        status,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_progress_with_stall(
+    pool: &SqlitePool,
+    download_id: i64,
+    info_hash: Option<&str>,
+    qbittorrent_state: &str,
+    progress: f64,
+    download_speed: i64,
+    eta_seconds: i64,
+    content_path: Option<&str>,
+    status: &str,
+    stalled_since: Option<&str>,
+) -> anyhow::Result<()> {
     sqlx::query(
         "UPDATE downloads
          SET info_hash = COALESCE(?, info_hash),
@@ -243,6 +273,7 @@ pub async fn update_progress_full(
              eta_seconds = ?,
              content_path = COALESCE(?, content_path),
              status = ?,
+             stalled_since = ?,
              updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
          WHERE id = ?",
     )
@@ -253,6 +284,7 @@ pub async fn update_progress_full(
     .bind(eta_seconds)
     .bind(content_path)
     .bind(status)
+    .bind(stalled_since)
     .bind(download_id)
     .execute(pool)
     .await?;
@@ -269,11 +301,13 @@ pub async fn update_status(
         "UPDATE downloads
          SET status = ?,
              error_message = ?,
+             stalled_since = CASE WHEN ? IN ('imported', 'failed', 'completed') THEN NULL ELSE stalled_since END,
              updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
          WHERE id = ?",
     )
     .bind(status)
     .bind(error_message)
+    .bind(status)
     .bind(download_id)
     .execute(pool)
     .await?;
@@ -310,7 +344,7 @@ pub async fn list_active_for_tv_show(
         "SELECT id, media_type, movie_id, tv_show_id, season_number, episode_number, request_id,
                 title, indexer_name, info_hash, tag, download_url, size_bytes, qbittorrent_state,
                 progress, download_speed, eta_seconds, content_path, quality_label, quality_score,
-                status, error_message, created_at, updated_at
+                status, error_message, stalled_since, created_at, updated_at
          FROM downloads
          WHERE tv_show_id = ? AND status IN ('queued', 'downloading', 'completed', 'importing')
          ORDER BY created_at DESC",

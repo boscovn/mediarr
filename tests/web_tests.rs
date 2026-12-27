@@ -2578,3 +2578,183 @@ async fn discover_for_you_tab_infers_tastes_from_collection_and_handles_empty_li
 
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn login_rate_limiting_and_calendar_ics_feed_work_end_to_end() {
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.auth.secure_cookies = false;
+    cfg.auth.login_rate_limit_attempts = 2;
+    cfg.auth.login_rate_limit_window_seconds = 60;
+    cfg.metadata.tmdb.api_key = String::new();
+    cfg.indexers.prowlarr.api_key = String::new();
+    cfg.downloads.qbittorrent.url = String::new();
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+    let router = app::build_router(state, None);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server_handle = tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::builder()
+        .cookie_provider(Arc::new(Jar::default()))
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+
+    // 1. Register user
+    let reg = client
+        .post(format!("{base}/register"))
+        .header("Origin", &base)
+        .form(&[
+            ("email", "cal@test.local"),
+            ("username", "caluser"),
+            ("password", "supersecret99"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg.status(), StatusCode::SEE_OTHER);
+
+    // 2. Seed an upcoming movie so /calendar.ics has an event
+    let tomorrow = (chrono::Utc::now().date_naive() + chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    mediarr::db::media::upsert_movie(
+        &pool,
+        &mediarr::db::media::UpsertMovie {
+            tmdb_id: 777001,
+            imdb_id: None,
+            title: "Future Feature".into(),
+            original_title: None,
+            original_language: Some("en".into()),
+            overview: "Coming soon.".into(),
+            release_date: Some(tomorrow),
+            year: Some(2026),
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: Some(120),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 3. Visit /calendar to lazily mint a personal calendar token
+    let cal_html = client
+        .get(format!("{base}/calendar"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(cal_html.contains("/calendar.ics?token="));
+
+    let user = users::find_by_email(&pool, "cal@test.local")
+        .await
+        .unwrap()
+        .unwrap();
+    let token = user.calendar_token.expect("calendar token should be set");
+
+    // 4. Missing or invalid token returns 401
+    let unauth = client
+        .get(format!("{base}/calendar.ics"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    let bad = client
+        .get(format!("{base}/calendar.ics?token=invalid"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
+
+    // 5. Valid token returns RFC 5545 text/calendar feed
+    let ics_resp = client
+        .get(format!("{base}/calendar.ics?token={token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ics_resp.status(), StatusCode::OK);
+    let ct = ics_resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(ct.contains("text/calendar"));
+    let ics_body = ics_resp.text().await.unwrap();
+    assert!(ics_body.contains("BEGIN:VCALENDAR"));
+    assert!(ics_body.contains("Future Feature"));
+    assert!(ics_body.contains("UID:mediarr-movie-777001@mediarr"));
+
+    // 6. Rotating token revokes old URL and activates new token
+    let rot = client
+        .post(format!("{base}/calendar/rotate-token"))
+        .header("Origin", &base)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rot.status(), StatusCode::SEE_OTHER);
+
+    let revoked = client
+        .get(format!("{base}/calendar.ics?token={token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+
+    let new_token = users::find_by_email(&pool, "cal@test.local")
+        .await
+        .unwrap()
+        .unwrap()
+        .calendar_token
+        .unwrap();
+    assert_ne!(new_token, token);
+    let rotated_ok = client
+        .get(format!("{base}/calendar.ics?token={new_token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rotated_ok.status(), StatusCode::OK);
+
+    // 7. Log out and verify login rate limiting trips on 3rd attempt with 429 + Retry-After
+    let _ = client
+        .post(format!("{base}/logout"))
+        .header("Origin", &base)
+        .send()
+        .await
+        .unwrap();
+
+    for attempt in 1..=2 {
+        let r = client
+            .post(format!("{base}/login"))
+            .header("Origin", &base)
+            .form(&[("identifier", "caluser"), ("password", "wrongpass")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            r.status(),
+            StatusCode::SEE_OTHER,
+            "attempt {attempt} should redirect back to /login"
+        );
+    }
+
+    let throttled = client
+        .post(format!("{base}/login"))
+        .header("Origin", &base)
+        .form(&[("identifier", "caluser"), ("password", "wrongpass")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(throttled.headers().contains_key("retry-after"));
+    let body_429 = throttled.text().await.unwrap();
+    assert!(body_429.contains("Too Many Requests"));
+
+    server_handle.abort();
+}

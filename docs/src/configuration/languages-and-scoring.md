@@ -51,3 +51,22 @@ negate = false
 ```
 
 When `negate = true`, the rule's `score` is applied if **none** of the keywords match the release title.
+
+## Indexer Flags & Size Guardrails
+
+You can reward private-tracker Prowlarr `indexer_flags` (case-insensitive, matching both `freeleech` and `G_Freeleech`) and enforce release size limits globally or per quality profile:
+
+```toml
+[indexers.prowlarr]
+min_size_mb = 150
+max_size_mb = 25000
+max_season_size_mb = 80000
+
+[indexers.indexer_flag_scores]
+freeleech = 40
+halfleech = 20
+doubleupload = 15
+internal = 15
+```
+
+Named `[indexers.quality_profiles.<name>]` profiles can override `min_size_mb`, `max_size_mb`, `max_season_size_mb`, `indexer_flag_scores`, and `scoring_rules`, and support automatic quality upgrades (`upgrade_allowed = true`, `upgrade_until_score = ...`) for both movies and monitored TV episodes/seasons.

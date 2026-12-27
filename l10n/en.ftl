@@ -436,6 +436,11 @@ calendar_subtitle = Upcoming and recent release dates for tracked movies and mon
 calendar_empty = No upcoming or recent releases scheduled in the next 45 days.
 calendar_today = Today
 calendar_window_hint = Showing past 7 days through next 45 days
+calendar_ical_heading = iCalendar (.ics) Subscription Feed
+calendar_ical_hint = Subscribe in Apple Calendar, Google Calendar, or Thunderbird with your private feed URL.
+calendar_ical_download = Download .ics
+calendar_ical_rotate = Regenerate Token
+calendar_ical_rotated = Calendar feed token rotated. Previous feed URLs have been revoked.
 
 # Activity live, blocklist & manual import
 activity_live_badge = Live
@@ -476,3 +481,7 @@ releases_hide_rejected = Hide rejected
 releases_filter_all = All
 admin_status_quality_profiles = Quality Profiles
 admin_status_monitor_all_done = Monitor finished: { $discovered } new ep(s), { $tv_grabbed } TV & { $movie_grabbed } movie grab(s).
+
+# Rate limiting
+error_429_title = Too Many Requests
+error_429_body = Too many authentication attempts. Please wait a moment and try again.

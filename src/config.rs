@@ -198,6 +198,10 @@ pub struct AuthConfig {
     pub secure_cookies: bool,
     #[serde(default)]
     pub admin_emails: Vec<String>,
+    #[serde(default = "default_login_rate_limit_attempts")]
+    pub login_rate_limit_attempts: u32,
+    #[serde(default = "default_login_rate_limit_window_seconds")]
+    pub login_rate_limit_window_seconds: u64,
     #[serde(default)]
     pub oidc: OidcConfig,
 }
@@ -210,6 +214,8 @@ impl Default for AuthConfig {
             session_lifetime_hours: default_session_lifetime_hours(),
             secure_cookies: false,
             admin_emails: Vec::new(),
+            login_rate_limit_attempts: default_login_rate_limit_attempts(),
+            login_rate_limit_window_seconds: default_login_rate_limit_window_seconds(),
             oidc: OidcConfig::default(),
         }
     }
@@ -298,6 +304,8 @@ pub struct IndexersConfig {
     #[serde(default)]
     pub scoring_rules: Vec<ScoringRule>,
     #[serde(default)]
+    pub indexer_flag_scores: BTreeMap<String, i32>,
+    #[serde(default)]
     pub default_quality_profile: Option<String>,
     #[serde(default)]
     pub quality_profiles: BTreeMap<String, QualityProfile>,
@@ -310,7 +318,15 @@ pub struct QualityProfile {
     #[serde(default)]
     pub min_seeders: Option<i64>,
     #[serde(default)]
+    pub min_size_mb: Option<u64>,
+    #[serde(default)]
+    pub max_size_mb: Option<u64>,
+    #[serde(default)]
+    pub max_season_size_mb: Option<u64>,
+    #[serde(default)]
     pub scoring_rules: Vec<ScoringRule>,
+    #[serde(default)]
+    pub indexer_flag_scores: BTreeMap<String, i32>,
     #[serde(default)]
     pub upgrade_allowed: bool,
     #[serde(default)]
@@ -353,8 +369,20 @@ impl IndexersConfig {
         if let Some(min_seeders) = profile.min_seeders {
             effective.prowlarr.min_seeders = min_seeders;
         }
+        if profile.min_size_mb.is_some() {
+            effective.prowlarr.min_size_mb = profile.min_size_mb;
+        }
+        if profile.max_size_mb.is_some() {
+            effective.prowlarr.max_size_mb = profile.max_size_mb;
+        }
+        if profile.max_season_size_mb.is_some() {
+            effective.prowlarr.max_season_size_mb = profile.max_season_size_mb;
+        }
         if !profile.scoring_rules.is_empty() {
             effective.scoring_rules = profile.scoring_rules.clone();
+        }
+        if !profile.indexer_flag_scores.is_empty() {
+            effective.indexer_flag_scores = profile.indexer_flag_scores.clone();
         }
         effective
     }
@@ -372,6 +400,12 @@ pub struct ProwlarrConfig {
     pub timeout_seconds: u64,
     #[serde(default = "default_min_seeders")]
     pub min_seeders: i64,
+    #[serde(default)]
+    pub min_size_mb: Option<u64>,
+    #[serde(default)]
+    pub max_size_mb: Option<u64>,
+    #[serde(default)]
+    pub max_season_size_mb: Option<u64>,
     #[serde(default = "default_preferred_resolutions")]
     pub preferred_resolutions: Vec<String>,
     #[serde(default)]
@@ -386,6 +420,9 @@ impl Default for ProwlarrConfig {
             api_key: String::new(),
             timeout_seconds: default_timeout_seconds(),
             min_seeders: default_min_seeders(),
+            min_size_mb: None,
+            max_size_mb: None,
+            max_season_size_mb: None,
             preferred_resolutions: default_preferred_resolutions(),
             indexer_ids: Vec::new(),
         }
@@ -425,6 +462,10 @@ pub struct QbittorrentConfig {
     pub poll_interval_seconds: u64,
     #[serde(default = "default_true")]
     pub auto_import: bool,
+    #[serde(default)]
+    pub stalled_timeout_minutes: u64,
+    #[serde(default = "default_true")]
+    pub auto_retry_failed: bool,
 }
 
 impl Default for QbittorrentConfig {
@@ -438,6 +479,8 @@ impl Default for QbittorrentConfig {
             category_tv: default_category_tv(),
             poll_interval_seconds: default_poll_interval_seconds(),
             auto_import: true,
+            stalled_timeout_minutes: 0,
+            auto_retry_failed: true,
         }
     }
 }
@@ -670,6 +713,13 @@ impl Config {
                 "auth.session_lifetime_hours must be > 0".into(),
             ));
         }
+        if self.auth.login_rate_limit_attempts > 0 && self.auth.login_rate_limit_window_seconds == 0
+        {
+            return Err(ConfigError::Validation(
+                "auth.login_rate_limit_window_seconds must be > 0 when login_rate_limit_attempts > 0"
+                    .into(),
+            ));
+        }
         validate_integration_endpoint(
             "downloads.qbittorrent",
             &self.downloads.qbittorrent.url,
@@ -710,12 +760,24 @@ impl Config {
                 )));
             }
         }
-        for name in self.indexers.quality_profiles.keys() {
+        validate_size_bounds(
+            "indexers.prowlarr",
+            self.indexers.prowlarr.min_size_mb,
+            self.indexers.prowlarr.max_size_mb,
+            self.indexers.prowlarr.max_season_size_mb,
+        )?;
+        for (name, profile) in &self.indexers.quality_profiles {
             if name.trim().is_empty() {
                 return Err(ConfigError::Validation(
                     "indexers.quality_profiles cannot contain an empty profile name".into(),
                 ));
             }
+            validate_size_bounds(
+                &format!("indexers.quality_profiles.{name}"),
+                profile.min_size_mb,
+                profile.max_size_mb,
+                profile.max_season_size_mb,
+            )?;
         }
         if self.media.remote_download_prefix.is_some() ^ self.media.local_download_prefix.is_some()
         {
@@ -1077,6 +1139,39 @@ fn default_true() -> bool {
 }
 fn default_session_lifetime_hours() -> u64 {
     24 * 14
+}
+fn default_login_rate_limit_attempts() -> u32 {
+    10
+}
+fn default_login_rate_limit_window_seconds() -> u64 {
+    300
+}
+
+fn validate_size_bounds(
+    section: &str,
+    min_size_mb: Option<u64>,
+    max_size_mb: Option<u64>,
+    max_season_size_mb: Option<u64>,
+) -> Result<(), ConfigError> {
+    if let (Some(min), Some(max)) = (min_size_mb, max_size_mb)
+        && min > 0
+        && max > 0
+        && min > max
+    {
+        return Err(ConfigError::Validation(format!(
+            "{section}.min_size_mb ({min}) cannot exceed {section}.max_size_mb ({max})"
+        )));
+    }
+    if let (Some(min), Some(max_s)) = (min_size_mb, max_season_size_mb)
+        && min > 0
+        && max_s > 0
+        && min > max_s
+    {
+        return Err(ConfigError::Validation(format!(
+            "{section}.min_size_mb ({min}) cannot exceed {section}.max_season_size_mb ({max_s})"
+        )));
+    }
+    Ok(())
 }
 fn default_oidc_display_name() -> String {
     "Authelia".to_string()

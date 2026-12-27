@@ -6076,3 +6076,622 @@ async fn infer_collection_recommendations_combines_movies_tv_and_similar_fallbac
     assert_eq!(recs.tv[0].summary.title, "Dark");
     assert_eq!(recs.tv[0].matched_seeds, vec!["Severance".to_string()]);
 }
+
+#[test]
+fn scorer_enforces_size_guardrails_and_indexer_flag_bonuses() {
+    use std::collections::BTreeMap;
+
+    let bad_cfg = r#"
+[indexers.prowlarr]
+min_size_mb = 5000
+max_size_mb = 1000
+"#;
+    assert!(Config::parse_str(bad_cfg).is_err());
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.indexers.prowlarr.min_size_mb = Some(500);
+    cfg.indexers.prowlarr.max_size_mb = Some(10_000);
+    cfg.indexers.prowlarr.max_season_size_mb = Some(40_000);
+    cfg.indexers.indexer_flag_scores =
+        BTreeMap::from([("freeleech".to_string(), 40), ("internal".to_string(), 15)]);
+
+    let mib: i64 = 1024 * 1024;
+    let releases = vec![
+        ProwlarrRelease {
+            guid: "tiny".into(),
+            title: "Dune.2021.1080p.WEB-DL.x265".into(),
+            indexer: "Tracker".into(),
+            indexer_id: 1,
+            size: 120 * mib,
+            seeders: Some(50),
+            leechers: Some(2),
+            protocol: "torrent".into(),
+            download_url: Some("magnet:?xt=urn:btih:111".into()),
+            magnet_url: None,
+            info_hash: Some("111".into()),
+            info_url: None,
+            publish_date: None,
+            indexer_flags: vec![],
+        },
+        ProwlarrRelease {
+            guid: "huge".into(),
+            title: "Dune.2021.2160p.REMUX.BluRay".into(),
+            indexer: "Tracker".into(),
+            indexer_id: 1,
+            size: 30_000 * mib,
+            seeders: Some(50),
+            leechers: Some(2),
+            protocol: "torrent".into(),
+            download_url: Some("magnet:?xt=urn:btih:222".into()),
+            magnet_url: None,
+            info_hash: Some("222".into()),
+            info_url: None,
+            publish_date: None,
+            indexer_flags: vec![],
+        },
+        ProwlarrRelease {
+            guid: "normal".into(),
+            title: "Dune.2021.1080p.WEB-DL.x265".into(),
+            indexer: "Tracker".into(),
+            indexer_id: 1,
+            size: 4_000 * mib,
+            seeders: Some(20),
+            leechers: Some(2),
+            protocol: "torrent".into(),
+            download_url: Some("magnet:?xt=urn:btih:333".into()),
+            magnet_url: None,
+            info_hash: Some("333".into()),
+            info_url: None,
+            publish_date: None,
+            indexer_flags: vec![],
+        },
+        ProwlarrRelease {
+            guid: "freeleech".into(),
+            title: "Dune.2021.1080p.WEB-DL.x265".into(),
+            indexer: "Tracker".into(),
+            indexer_id: 1,
+            size: 4_000 * mib,
+            seeders: Some(20),
+            leechers: Some(2),
+            protocol: "torrent".into(),
+            download_url: Some("magnet:?xt=urn:btih:444".into()),
+            magnet_url: None,
+            info_hash: Some("444".into()),
+            info_url: None,
+            publish_date: None,
+            indexer_flags: vec!["G_Freeleech".into(), "freeleech".into(), "Internal".into()],
+        },
+    ];
+
+    let scored = score_releases_for_target_with_title(
+        releases,
+        &cfg.indexers,
+        ReleaseTarget::Movie,
+        Some("Dune"),
+    );
+
+    assert_eq!(scored[0].release.guid, "freeleech");
+    assert!(!scored[0].rejected);
+    assert_eq!(scored[1].release.guid, "normal");
+    assert_eq!(
+        scored[0].score - scored[1].score,
+        55,
+        "freeleech (+40) + internal (+15) should apply once each"
+    );
+
+    let tiny = scored.iter().find(|r| r.release.guid == "tiny").unwrap();
+    assert!(tiny.rejected);
+    assert!(
+        tiny.matched_rules
+            .iter()
+            .any(|m| m.contains("below-min-size"))
+    );
+
+    let huge = scored.iter().find(|r| r.release.guid == "huge").unwrap();
+    assert!(huge.rejected);
+    assert!(
+        huge.matched_rules
+            .iter()
+            .any(|m| m.contains("above-max-size"))
+    );
+
+    // TV season pack uses max_season_size_mb (40 GiB) rather than max_size_mb (10 GiB)
+    let season_pack = ProwlarrRelease {
+        guid: "s01-pack".into(),
+        title: "Severance.S01.1080p.WEB-DL.x265".into(),
+        indexer: "Tracker".into(),
+        indexer_id: 1,
+        size: 25_000 * mib,
+        seeders: Some(15),
+        leechers: Some(1),
+        protocol: "torrent".into(),
+        download_url: Some("magnet:?xt=urn:btih:555".into()),
+        magnet_url: None,
+        info_hash: Some("555".into()),
+        info_url: None,
+        publish_date: None,
+        indexer_flags: vec![],
+    };
+    let tv_scored = score_releases_for_target_with_title(
+        vec![season_pack],
+        &cfg.indexers,
+        ReleaseTarget::TvSeason(1),
+        Some("Severance"),
+    );
+    assert!(!tv_scored[0].rejected);
+}
+
+#[tokio::test]
+async fn tv_monitor_upgrades_available_episodes_under_upgrade_profile() {
+    let prowlarr = MockServer::start().await;
+    let qbit = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "guid": "ep-4k",
+                "title": "Severance.S01E01.2160p.WEB-DL.x265",
+                "indexer": "MockTracker",
+                "indexerId": 1,
+                "size": 4500000000i64,
+                "seeders": 30,
+                "leechers": 2,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:aaa111222333444555666777888999000aaabbb",
+                "infoHash": "aaa111222333444555666777888999000aaabbb"
+            }
+        ])))
+        .mount(&prowlarr)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/auth/login"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&qbit)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/add"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&qbit)
+        .await;
+
+    let toml = format!(
+        r#"
+[indexers]
+default_quality_profile = "4k-upgrade"
+
+[indexers.prowlarr]
+url = "{prowlarr}"
+api_key = "prowlarr-key"
+min_seeders = 1
+
+[indexers.quality_profiles.4k-upgrade]
+preferred_resolutions = ["2160p", "1080p"]
+upgrade_allowed = true
+upgrade_until_score = 450
+scoring_rules = [
+  {{ name = "prefer_4k", keywords = ["2160p"], score = 260, negate = false }},
+  {{ name = "prefer_webdl", keywords = ["web-dl"], score = 80, negate = false }},
+]
+
+[downloads.qbittorrent]
+url = "{qbit}"
+username = "admin"
+password = "secret"
+"#,
+        prowlarr = prowlarr.uri(),
+        qbit = qbit.uri(),
+    );
+
+    let cfg = Config::parse_str(&toml).unwrap();
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    let show = media::upsert_tv_show(
+        &pool,
+        &media::UpsertTvShow {
+            tmdb_id: 95396,
+            imdb_id: Some("tt11280740".into()),
+            title: "Severance".into(),
+            original_name: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            first_air_date: Some("2022-02-18".into()),
+            year: Some(2022),
+            poster_path: None,
+            backdrop_path: None,
+            show_status: Some("Returning Series".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let season = media::upsert_season(
+        &pool,
+        &media::UpsertSeason {
+            tv_show_id: show.id,
+            season_number: 1,
+            name: "Season 1".into(),
+            overview: String::new(),
+            poster_path: None,
+            air_date: Some("2022-02-18".into()),
+            episode_count: 1,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    media::upsert_episode(
+        &pool,
+        &media::UpsertEpisode {
+            tv_show_id: show.id,
+            season_id: season.id,
+            season_number: 1,
+            episode_number: 1,
+            title: "Good News About Hell".into(),
+            overview: String::new(),
+            air_date: Some("2022-02-18".into()),
+            still_path: None,
+            monitored: true,
+        },
+    )
+    .await
+    .unwrap();
+    media::mark_episode_available_with_quality(
+        &pool,
+        show.id,
+        1,
+        1,
+        "/tv/Severance/Season 01/S01E01.mkv",
+        Some("720p · HDTV"),
+        Some(120),
+    )
+    .await
+    .unwrap();
+
+    let first = mediarr::services::monitor::search_wanted_episodes_at(
+        &state,
+        chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.torrents_grabbed, 1);
+    assert_eq!(first.upgrades_grabbed, 1);
+
+    // Episode remains available while the upgrade is downloading
+    let eps = media::list_episodes(&pool, show.id).await.unwrap();
+    assert_eq!(eps[0].status, "available");
+
+    // Second pass while upgrade download is active grabs nothing
+    let second = mediarr::services::monitor::search_wanted_episodes_at(
+        &state,
+        chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.torrents_grabbed, 0);
+    assert_eq!(second.upgrades_grabbed, 0);
+}
+
+#[tokio::test]
+async fn stalled_torrent_auto_blocklists_and_grabs_replacement() {
+    use mediarr::db::{blocklist, downloads};
+    use mediarr::services::worker;
+
+    let prowlarr = MockServer::start().await;
+    let qbit = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/auth/login"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&qbit)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/delete"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&qbit)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/torrents/add"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Ok."))
+        .mount(&qbit)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "guid": "stalled-one",
+                "title": "Dune.2021.1080p.WEB-DL.DEAD",
+                "indexer": "MockTracker",
+                "indexerId": 1,
+                "size": 4000000000i64,
+                "seeders": 40,
+                "leechers": 0,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:deadbeef00000000000000000000000000000001",
+                "infoHash": "deadbeef00000000000000000000000000000001"
+            },
+            {
+                "guid": "healthy-alt",
+                "title": "Dune.2021.1080p.BluRay.HEALTHY",
+                "indexer": "MockTracker",
+                "indexerId": 1,
+                "size": 4500000000i64,
+                "seeders": 25,
+                "leechers": 1,
+                "protocol": "torrent",
+                "magnetUrl": "magnet:?xt=urn:btih:feedface00000000000000000000000000000002",
+                "infoHash": "feedface00000000000000000000000000000002"
+            }
+        ])))
+        .mount(&prowlarr)
+        .await;
+
+    let mut cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    cfg.indexers.prowlarr.url = prowlarr.uri();
+    cfg.indexers.prowlarr.api_key = "prowlarr-key".into();
+    cfg.downloads.qbittorrent.url = qbit.uri();
+    cfg.downloads.qbittorrent.stalled_timeout_minutes = 60;
+    cfg.downloads.qbittorrent.auto_retry_failed = true;
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+
+    let movie = media::upsert_movie(
+        &pool,
+        &media::UpsertMovie {
+            tmdb_id: 438631,
+            imdb_id: Some("tt1160419".into()),
+            title: "Dune".into(),
+            original_title: None,
+            original_language: Some("en".into()),
+            overview: String::new(),
+            release_date: Some("2021-10-22".into()),
+            year: Some(2021),
+            poster_path: None,
+            backdrop_path: None,
+            runtime_minutes: Some(155),
+        },
+    )
+    .await
+    .unwrap();
+    media::update_movie_status(&pool, movie.id, "downloading", None)
+        .await
+        .unwrap();
+
+    let dl = downloads::create_download(
+        &pool,
+        &downloads::NewDownload {
+            media_type: "movie".into(),
+            movie_id: Some(movie.id),
+            tv_show_id: None,
+            season_number: None,
+            episode_number: None,
+            request_id: None,
+            title: "Dune.2021.1080p.WEB-DL.DEAD".into(),
+            indexer_name: "MockTracker".into(),
+            info_hash: Some("deadbeef00000000000000000000000000000001".into()),
+            download_url: "magnet:?xt=urn:btih:deadbeef00000000000000000000000000000001".into(),
+            size_bytes: 4_000_000_000,
+        },
+    )
+    .await
+    .unwrap();
+    downloads::update_status(&pool, dl.id, "downloading", None)
+        .await
+        .unwrap();
+
+    Mock::given(method("GET"))
+        .and(path("/api/v2/torrents/info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "hash": "deadbeef00000000000000000000000000000001",
+                "name": "Dune.2021.1080p.WEB-DL.DEAD",
+                "state": "stalledDL",
+                "progress": 0.12,
+                "size": 4000000000i64,
+                "dlspeed": 0,
+                "eta": 8640000,
+                "category": "mediarr-movies",
+                "tags": dl.tag,
+                "save_path": "/downloads",
+                "content_path": "/downloads/dune"
+            }
+        ])))
+        .mount(&qbit)
+        .await;
+
+    let t0 = chrono::Utc::now();
+    // 1. First poll marks stalled_since without failing yet
+    worker::sync_downloads_once_at(&state, 60, t0)
+        .await
+        .unwrap();
+    let after_t0 = downloads::find_by_id(&pool, dl.id).await.unwrap().unwrap();
+    assert_eq!(after_t0.status, "downloading");
+    assert!(after_t0.stalled_since.is_some());
+
+    // 2. Poll after 30 minutes is still within the 60-minute timeout
+    worker::sync_downloads_once_at(&state, 60, t0 + chrono::Duration::minutes(30))
+        .await
+        .unwrap();
+    let after_t30 = downloads::find_by_id(&pool, dl.id).await.unwrap().unwrap();
+    assert_eq!(after_t30.status, "downloading");
+
+    // 3. Poll after 65 minutes triggers auto-blocklist + replacement grab
+    worker::sync_downloads_once_at(&state, 60, t0 + chrono::Duration::minutes(65))
+        .await
+        .unwrap();
+    let old_dl = downloads::find_by_id(&pool, dl.id).await.unwrap().unwrap();
+    assert_eq!(old_dl.status, "failed");
+
+    let bl = blocklist::list_for_movie(&pool, movie.id).await.unwrap();
+    assert_eq!(bl.len(), 1);
+    assert!(bl[0].reason.starts_with("Auto-blocklisted:"));
+
+    let all_dls = downloads::list_all(&pool, 10).await.unwrap();
+    assert_eq!(all_dls.len(), 2);
+    let replacement = all_dls.iter().find(|d| d.id != dl.id).unwrap();
+    assert_eq!(replacement.title, "Dune.2021.1080p.BluRay.HEALTHY");
+    assert_eq!(replacement.status, "downloading");
+}
+
+#[tokio::test]
+async fn auth_rate_limiter_and_session_purge_work() {
+    use mediarr::db::users;
+    use mediarr::services::rate_limit::AuthRateLimiter;
+    use mediarr::services::worker;
+    use std::time::{Duration, Instant};
+
+    let limiter = AuthRateLimiter::new(2, Duration::from_secs(60));
+    let t0 = Instant::now();
+    let keys = vec![
+        "login-ip:1.2.3.4".to_string(),
+        "login-acct:alice".to_string(),
+    ];
+
+    assert!(limiter.check_at(&keys, t0).is_none());
+    limiter.record_attempt_at(&keys, t0);
+    assert!(
+        limiter
+            .check_at(&keys, t0 + Duration::from_secs(1))
+            .is_none()
+    );
+    limiter.record_attempt_at(&keys, t0 + Duration::from_secs(2));
+    let retry = limiter.check_at(&keys, t0 + Duration::from_secs(10));
+    assert!(retry.is_some_and(|s| (49..=60).contains(&s)));
+
+    // Clearing account key alone still leaves IP blocked until window expires
+    limiter.clear("login-acct:alice");
+    assert!(
+        limiter
+            .check_at(&keys, t0 + Duration::from_secs(10))
+            .is_some()
+    );
+    // After window passes, both buckets expire cleanly
+    assert!(
+        limiter
+            .check_at(&keys, t0 + Duration::from_secs(65))
+            .is_none()
+    );
+
+    // Verify expired session & OIDC state purge leaves active rows untouched
+    let cfg = Config::parse_str(include_str!("../config.example.toml")).unwrap();
+    let pool = db::connect_in_memory().await.unwrap();
+    let state = AppState::new(cfg, pool.clone()).unwrap();
+    let user = register_user(&state, "alice@test.local", "alice", "password123", false)
+        .await
+        .unwrap();
+
+    let past = chrono::Utc::now() - chrono::Duration::hours(2);
+    let future = chrono::Utc::now() + chrono::Duration::hours(2);
+    users::create_session(&pool, "expired_hash", user.id, past)
+        .await
+        .unwrap();
+    users::create_session(&pool, "active_hash", user.id, future)
+        .await
+        .unwrap();
+    users::save_oidc_state(&pool, "new_state", "n2", "v2", future)
+        .await
+        .unwrap();
+    users::save_oidc_state(&pool, "old_state", "n1", "v1", past)
+        .await
+        .unwrap();
+
+    let (sessions_purged, oidc_purged) = worker::purge_expired_auth_records(&state).await.unwrap();
+    assert_eq!(sessions_purged, 1);
+    assert_eq!(oidc_purged, 1);
+    assert!(
+        users::find_user_by_session(&pool, "active_hash")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        users::take_oidc_state(&pool, "new_state")
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn icalendar_renderer_produces_valid_rfc5545_feed() {
+    use mediarr::db::media::{CalendarEpisodeItem, Movie};
+    use mediarr::services::calendar::{CalendarFeedKind, render_icalendar};
+
+    let ep = CalendarEpisodeItem {
+        tv_show_id: 1,
+        tmdb_id: 95396,
+        show_title: "Severance; Part, 1".into(),
+        poster_path: None,
+        season_number: 2,
+        episode_number: 3,
+        episode_title: "Who Is Alive?".into(),
+        air_date: "2026-05-10".into(),
+        status: "wanted".into(),
+        monitored: true,
+    };
+    let movie = Movie {
+        id: 1,
+        tmdb_id: 438631,
+        imdb_id: None,
+        title: "Dune: Messiah".into(),
+        original_title: None,
+        original_language: Some("en".into()),
+        preferred_languages: None,
+        prefer_dual_audio: None,
+        strict_languages: None,
+        quality_profile: None,
+        quality_label: None,
+        quality_score: None,
+        monitored: true,
+        overview: "Long journey across Arrakis.".into(),
+        release_date: Some("2026-12-18".into()),
+        year: Some(2026),
+        poster_path: None,
+        backdrop_path: None,
+        runtime_minutes: Some(160),
+        status: "requested".into(),
+        file_path: None,
+        created_at: String::new(),
+        updated_at: String::new(),
+    };
+
+    let now = chrono::DateTime::parse_from_rfc3339("2026-05-01T12:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let ics = render_icalendar(
+        std::slice::from_ref(&ep),
+        std::slice::from_ref(&movie),
+        CalendarFeedKind::All,
+        "https://media.example.com/",
+        now,
+    );
+
+    assert!(ics.starts_with("BEGIN:VCALENDAR\r\n"));
+    assert!(ics.ends_with("END:VCALENDAR\r\n"));
+    assert!(ics.contains("UID:mediarr-tv-95396-s02e03@mediarr\r\n"));
+    assert!(ics.contains("DTSTART;VALUE=DATE:20260510\r\n"));
+    assert!(ics.contains("DTEND;VALUE=DATE:20260511\r\n"));
+    assert!(ics.contains("Severance\\; Part\\, 1"));
+    assert!(ics.contains("UID:mediarr-movie-438631@mediarr\r\n"));
+    assert!(ics.contains("DTSTART;VALUE=DATE:20261218\r\n"));
+    assert!(ics.contains("DTEND;VALUE=DATE:20261219\r\n"));
+    assert!(ics.contains("URL:https://media.example.com/movie/438631\r\n"));
+
+    // Verify RFC 5545 75-octet line folding
+    for line in ics.split("\r\n") {
+        assert!(line.len() <= 75, "ICS line exceeded 75 octets: {line}");
+    }
+
+    let movies_only = render_icalendar(
+        &[ep],
+        &[movie],
+        CalendarFeedKind::Movie,
+        "https://media.example.com",
+        now,
+    );
+    assert!(!movies_only.contains("mediarr-tv-95396"));
+    assert!(movies_only.contains("mediarr-movie-438631"));
+}

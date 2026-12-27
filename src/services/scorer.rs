@@ -280,6 +280,7 @@ fn score_one(
     let mut score: i32 = 0;
     let mut matched_rules = Vec::new();
     let mut language_rejected = false;
+    let mut size_rejected = false;
 
     let non_empty_titles: Vec<&str> = ctx
         .accepted_titles
@@ -325,6 +326,55 @@ fn score_one(
             score += rule.score;
             let sign = if rule.score >= 0 { "+" } else { "" };
             matched_rules.push(format!("{sign}{} {}", rule.score, rule.name));
+        }
+    }
+
+    // Indexer flag bonuses/penalties (e.g. freeleech, halfleech, internal, doubleupload)
+    if !config.indexer_flag_scores.is_empty() && !release.indexer_flags.is_empty() {
+        let mut applied_flags: BTreeSet<String> = BTreeSet::new();
+        for raw_flag in &release.indexer_flags {
+            let norm_flag = normalize_indexer_flag(raw_flag);
+            if norm_flag.is_empty() {
+                continue;
+            }
+            for (cfg_key, &delta) in &config.indexer_flag_scores {
+                let norm_key = normalize_indexer_flag(cfg_key);
+                if !norm_key.is_empty() && norm_key == norm_flag && applied_flags.insert(norm_key) {
+                    score += delta;
+                    let sign = if delta >= 0 { "+" } else { "" };
+                    matched_rules.push(format!("{sign}{delta} flag:{cfg_key}"));
+                }
+            }
+        }
+    }
+
+    // Release size guardrails (when indexer reports a positive byte size)
+    if release.size > 0 {
+        const BYTES_PER_MIB: i64 = 1024 * 1024;
+        if let Some(min_mb) = config.prowlarr.min_size_mb
+            && min_mb > 0
+        {
+            let min_bytes = (min_mb as i64).saturating_mul(BYTES_PER_MIB);
+            if release.size < min_bytes {
+                score -= 10_000;
+                size_rejected = true;
+                matched_rules.push(format!("-10000 below-min-size({min_mb}MiB)"));
+            }
+        }
+        let max_mb_opt = if matches!(target, ReleaseTarget::TvSeason(_)) && meta.is_season_pack {
+            config.prowlarr.max_season_size_mb
+        } else {
+            config.prowlarr.max_size_mb
+        };
+        if let Some(max_mb) = max_mb_opt
+            && max_mb > 0
+        {
+            let max_bytes = (max_mb as i64).saturating_mul(BYTES_PER_MIB);
+            if release.size > max_bytes {
+                score -= 10_000;
+                size_rejected = true;
+                matched_rules.push(format!("-10000 above-max-size({max_mb}MiB)"));
+            }
         }
     }
 
@@ -392,8 +442,11 @@ fn score_one(
         score += seeder_bonus.min(120);
     }
 
-    let rejected =
-        blocklisted || seeders < config.prowlarr.min_seeders || score <= -5000 || language_rejected;
+    let rejected = blocklisted
+        || seeders < config.prowlarr.min_seeders
+        || score <= -5000
+        || language_rejected
+        || size_rejected;
 
     ScoredRelease {
         release,
@@ -490,6 +543,31 @@ fn significant_title_words(s: &str) -> Vec<String> {
         .cloned()
         .collect();
     if filtered.is_empty() { all } else { filtered }
+}
+
+fn normalize_indexer_flag(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    // Prowlarr/Torznab often prefixes global flags with `G_` (e.g. `G_Freeleech`, `G_Halfleech`).
+    if let Some(rest) = cleaned.strip_prefix('g')
+        && matches!(
+            rest,
+            "freeleech"
+                | "halfleech"
+                | "doubleupload"
+                | "internal"
+                | "scene"
+                | "freeleech75"
+                | "freeleech25"
+        )
+    {
+        return rest.to_string();
+    }
+    cleaned
 }
 
 fn rule_matches(lower_title: &str, rule: &ScoringRule) -> bool {

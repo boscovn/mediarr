@@ -1,10 +1,12 @@
 pub mod auth;
+pub mod calendar;
 pub mod flash;
 pub mod importer;
 pub mod languages;
 pub mod monitor;
 pub mod notifications;
 pub mod oidc;
+pub mod rate_limit;
 pub mod recommendations;
 pub mod requests;
 pub mod scorer;

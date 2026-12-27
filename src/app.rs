@@ -26,7 +26,7 @@ use topcoat::router::error::{
     TooManyRequestsError, UnauthorizedError,
 };
 use topcoat::router::header::{HeaderName, HeaderValue};
-use topcoat::router::request::try_headers;
+use topcoat::router::request::{try_headers, try_original_uri};
 use topcoat::router::response::Response;
 use topcoat::router::{
     Body, Layer, LayerFuture, Method, Next, Path, RouteFn, Router, RouterBuilderDiscoverExt, Slot,
@@ -38,10 +38,11 @@ use topcoat::tailwind;
 use topcoat::view::{View, class, emit, live, view};
 
 use crate::components::{alert_box, app_shell, media_card, search_result_row, status_badge};
-use crate::db::media;
+use crate::db::{media, users};
 use crate::i18n::{LOCALE_COOKIE_NAME, LocaleLayer, parse_supported_locale, t};
 use crate::integrations::tmdb::{MediaKind, MediaSummary};
 use crate::services::auth::{MediarrCookieTokenStore, require_user};
+use crate::services::calendar::{CalendarFeedKind, render_icalendar};
 use crate::services::recommendations;
 use crate::state::AppState;
 
@@ -143,7 +144,11 @@ fn error_page_locale(cx: &Cx) -> topcoat::l10n::Locale {
         .unwrap_or(topcoat::l10n::locale!("en"))
 }
 
-fn build_styled_error_response(cx: &Cx, status: StatusCode) -> Result<Response> {
+fn build_styled_error_response(
+    cx: &Cx,
+    status: StatusCode,
+    retry_after: Option<HeaderValue>,
+) -> Result<Response> {
     let loc = error_page_locale(cx);
     let lang = loc.id().to_string();
     let code = status.as_u16();
@@ -155,6 +160,10 @@ fn build_styled_error_response(cx: &Cx, status: StatusCode) -> Result<Response> 
         StatusCode::FORBIDDEN => (
             t!(error_403_title).resolve_in(&loc).into_owned(),
             t!(error_403_body).resolve_in(&loc).into_owned(),
+        ),
+        StatusCode::TOO_MANY_REQUESTS => (
+            t!(error_429_title).resolve_in(&loc).into_owned(),
+            t!(error_429_body).resolve_in(&loc).into_owned(),
         ),
         StatusCode::INTERNAL_SERVER_ERROR => (
             t!(error_500_title).resolve_in(&loc).into_owned(),
@@ -199,10 +208,13 @@ fn build_styled_error_response(cx: &Cx, status: StatusCode) -> Result<Response> 
 </html>"#
     );
 
-    Ok(Response::builder()
+    let mut builder = Response::builder()
         .status(status)
-        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .body(Body::from(html))?)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8");
+    if let Some(ra) = retry_after {
+        builder = builder.header(header::RETRY_AFTER, ra);
+    }
+    Ok(builder.body(Body::from(html))?)
 }
 
 impl Layer for ErrorPageLayer {
@@ -224,6 +236,7 @@ impl Layer for ErrorPageLayer {
                         StatusCode::BAD_REQUEST
                             | StatusCode::FORBIDDEN
                             | StatusCode::NOT_FOUND
+                            | StatusCode::TOO_MANY_REQUESTS
                             | StatusCode::INTERNAL_SERVER_ERROR
                     ) {
                         let ct = resp
@@ -232,22 +245,29 @@ impl Layer for ErrorPageLayer {
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or("");
                         if !ct.contains("text/html") && !ct.contains("application/json") {
-                            return build_styled_error_response(cx, status);
+                            let retry_after = resp.headers().get(header::RETRY_AFTER).cloned();
+                            return build_styled_error_response(cx, status, retry_after);
                         }
                     }
                     Ok(resp)
                 }
                 Err(err) => {
                     let err = match err.downcast_cloned::<NotFoundError>() {
-                        Ok(_) => return build_styled_error_response(cx, StatusCode::NOT_FOUND),
+                        Ok(_) => {
+                            return build_styled_error_response(cx, StatusCode::NOT_FOUND, None);
+                        }
                         Err(err) => err,
                     };
                     let err = match err.downcast_cloned::<BadRequestError>() {
-                        Ok(_) => return build_styled_error_response(cx, StatusCode::BAD_REQUEST),
+                        Ok(_) => {
+                            return build_styled_error_response(cx, StatusCode::BAD_REQUEST, None);
+                        }
                         Err(err) => err,
                     };
                     let err = match err.downcast_cloned::<ForbiddenError>() {
-                        Ok(_) => return build_styled_error_response(cx, StatusCode::FORBIDDEN),
+                        Ok(_) => {
+                            return build_styled_error_response(cx, StatusCode::FORBIDDEN, None);
+                        }
                         Err(err) => err,
                     };
                     let err = match err.downcast_cloned::<InternalServerError>() {
@@ -256,6 +276,7 @@ impl Layer for ErrorPageLayer {
                             return build_styled_error_response(
                                 cx,
                                 StatusCode::INTERNAL_SERVER_ERROR,
+                                None,
                             );
                         }
                         Err(err) => err,
@@ -272,7 +293,7 @@ impl Layer for ErrorPageLayer {
                         return Err(err);
                     }
                     tracing::error!(error = %err, "Unhandled request error");
-                    build_styled_error_response(cx, StatusCode::INTERNAL_SERVER_ERROR)
+                    build_styled_error_response(cx, StatusCode::INTERNAL_SERVER_ERROR, None)
                 }
             }
         })
@@ -324,6 +345,80 @@ pub fn build_router(state: AppState, assets: Option<AssetBundle>) -> Router {
                         .header(header::CONTENT_TYPE, "application/json")
                         .header(header::CACHE_CONTROL, "no-store")
                         .body(Body::from(body))?)
+                })
+            },
+        ))
+        .route(RouteFn::new(
+            Method::GET,
+            "/calendar.ics",
+            |cx: &Cx, _body: Body| {
+                Box::pin(async move {
+                    let state: &AppState = context(cx);
+                    let query = try_original_uri(cx).and_then(|u| u.query()).unwrap_or("");
+                    let mut token = String::new();
+                    let mut kind_raw: Option<String> = None;
+                    for pair in query.split('&') {
+                        if let Some((k, v)) = pair.split_once('=') {
+                            let decoded = urlencoding::decode(v)
+                                .map(|c| c.into_owned())
+                                .unwrap_or_else(|_| v.to_string());
+                            match k {
+                                "token" => token = decoded,
+                                "kind" => kind_raw = Some(decoded),
+                                _ => {}
+                            }
+                        }
+                    }
+
+                    let authed = if token.trim().is_empty() {
+                        None
+                    } else {
+                        users::find_by_calendar_token(&state.db, &token)
+                            .await
+                            .ok()
+                            .flatten()
+                    };
+                    if authed.is_none() {
+                        return Ok(Response::builder()
+                            .status(StatusCode::UNAUTHORIZED)
+                            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                            .header(header::CACHE_CONTROL, "no-store")
+                            .body(Body::from("Invalid or missing calendar feed token"))?);
+                    }
+
+                    let kind = CalendarFeedKind::from_query(kind_raw.as_deref());
+                    let now = chrono::Utc::now();
+                    let today = now.date_naive();
+                    let from_str = (today - chrono::Duration::days(14))
+                        .format("%Y-%m-%d")
+                        .to_string();
+                    let to_str = (today + chrono::Duration::days(90))
+                        .format("%Y-%m-%d")
+                        .to_string();
+
+                    let (episodes, movies) = tokio::try_join!(
+                        media::list_calendar_episodes(&state.db, &from_str, &to_str),
+                        media::list_calendar_movies(&state.db, &from_str, &to_str),
+                    )
+                    .map_err(topcoat::Error::from_anyhow)?;
+
+                    let ics = render_icalendar(
+                        &episodes,
+                        &movies,
+                        kind,
+                        &state.config.server.base_url,
+                        now,
+                    );
+
+                    Ok(Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "text/calendar; charset=utf-8")
+                        .header(
+                            header::CONTENT_DISPOSITION,
+                            "inline; filename=\"mediarr-calendar.ics\"",
+                        )
+                        .header(header::CACHE_CONTROL, "private, max-age=900")
+                        .body(Body::from(ics))?)
                 })
             },
         ))

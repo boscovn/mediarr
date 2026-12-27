@@ -3,8 +3,9 @@ use topcoat::Result;
 use topcoat::context::{Cx, context};
 use topcoat::metadata::Metadata;
 use topcoat::router::content::Form;
-use topcoat::router::error::{SeeOther, see_other};
-use topcoat::router::{href, page, route};
+use topcoat::router::error::see_other;
+use topcoat::router::response::Response;
+use topcoat::router::{Body, StatusCode, header, href, page, route};
 use topcoat::view::{View, view};
 
 use crate::components::{alert_box, locale_switcher};
@@ -12,6 +13,7 @@ use crate::db::users;
 use crate::i18n::t;
 use crate::services::auth::{current_user, register_user, start_user_session};
 use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
+use crate::services::rate_limit::register_rate_limit_keys;
 use crate::state::AppState;
 
 #[derive(Deserialize)]
@@ -146,17 +148,34 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     })
 }
 
+fn redirect_response(location: String) -> Result<Response> {
+    Ok(Response::builder()
+        .status(StatusCode::SEE_OTHER)
+        .header(header::LOCATION, location)
+        .body(Body::empty())?)
+}
+
 #[route(POST)]
-pub async fn submit(cx: &Cx, Form(form): Form<RegisterForm>) -> Result<SeeOther> {
+pub async fn submit(cx: &Cx, Form(form): Form<RegisterForm>) -> Result<Response> {
     let state: &AppState = context(cx);
+    let rate_keys = register_rate_limit_keys(cx);
+    if let Some(retry_after) = state.auth_rate_limiter.check(&rate_keys) {
+        return Ok(Response::builder()
+            .status(StatusCode::TOO_MANY_REQUESTS)
+            .header(header::RETRY_AFTER, retry_after.to_string())
+            .body(Body::empty())?);
+    }
+
     match register_user(state, &form.email, &form.username, &form.password, false).await {
         Ok(user) => {
+            state.auth_rate_limiter.record_attempt(&rate_keys);
             start_user_session(cx, &user).await?;
-            Ok(see_other(href!(crate::app::discover).resolve(cx)))
+            redirect_response(href!(crate::app::discover).resolve(cx))
         }
         Err(err) => {
+            state.auth_rate_limiter.record_attempt(&rate_keys);
             set_flash(cx, FlashMessage::error(FlashText::from_auth_error(&err)));
-            Ok(see_other(href!(page).resolve(cx)))
+            redirect_response(href!(page).resolve(cx))
         }
     }
 }

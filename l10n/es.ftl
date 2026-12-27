@@ -436,6 +436,11 @@ calendar_subtitle = Próximos estrenos y emisiones recientes de películas y epi
 calendar_empty = No hay estrenos o emisiones programadas en los próximos 45 días.
 calendar_today = Hoy
 calendar_window_hint = Mostrando últimos 7 días y próximos 45 días
+calendar_ical_heading = Suscripción iCalendar (.ics)
+calendar_ical_hint = Suscríbete desde Apple Calendar, Google Calendar o Thunderbird usando tu enlace privado.
+calendar_ical_download = Descargar .ics
+calendar_ical_rotate = Regenerar token
+calendar_ical_rotated = Token de calendario regenerado. Los enlaces anteriores han sido revocados.
 
 # Activity live, blocklist & manual import
 activity_live_badge = En vivo
@@ -476,3 +481,7 @@ releases_hide_rejected = Ocultar rechazados
 releases_filter_all = Todos
 admin_status_quality_profiles = Perfiles de calidad
 admin_status_monitor_all_done = Monitor finalizado: { $discovered } ep(s) nuevo(s), { $tv_grabbed } serie(s) y { $movie_grabbed } película(s) descargada(s).
+
+# Límite de intentos
+error_429_title = Demasiadas solicitudes
+error_429_body = Demasiados intentos de autenticación. Espera unos minutos e inténtalo de nuevo.

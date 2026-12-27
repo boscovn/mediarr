@@ -64,6 +64,9 @@ session_lifetime_hours = 336 # 14 days
 secure_cookies = false
 # Users registering or signing in via OIDC with these emails automatically become Admins.
 admin_emails = ["admin@example.com"]
+# Brute-force protection on /login and /register (set attempts = 0 to disable).
+login_rate_limit_attempts = 10
+login_rate_limit_window_seconds = 300
 
 [auth.oidc]
 # External OpenID Connect authentication (tested for Authelia + LLDAP).
@@ -100,9 +103,20 @@ url = "http://127.0.0.1:9696"
 api_key = ""
 timeout_seconds = 30
 min_seeders = 1
+# Optional release size guardrails in MiB (applies when indexers report size > 0).
+# min_size_mb = 150
+# max_size_mb = 25000
+# max_season_size_mb = 80000
 preferred_resolutions = ["1080p", "2160p", "720p"]
 # Optional list of specific Prowlarr indexer IDs to query (empty = all enabled torrent indexers)
 indexer_ids = []
+
+# Optional score bonuses/penalties for Prowlarr indexer flags (e.g. freeleech, halfleech, internal).
+[indexers.indexer_flag_scores]
+freeleech = 40
+halfleech = 20
+doubleupload = 15
+internal = 15
 
 [[indexers.scoring_rules]]
 name = "prefer_1080p"
@@ -153,6 +167,9 @@ negate = false
 # [indexers.quality_profiles.1080p-balanced]
 # preferred_resolutions = ["1080p", "720p"]
 # min_seeders = 2
+# min_size_mb = 200
+# max_size_mb = 15000
+# max_season_size_mb = 50000
 # upgrade_allowed = true
 # upgrade_until_score = 320
 #
@@ -177,6 +194,10 @@ category_movies = "mediarr-movies"
 category_tv = "mediarr-tv"
 poll_interval_seconds = 15
 auto_import = true
+# Minutes a torrent may stay in stalledDL/metaDL at 0 B/s before auto-failing (0 = disabled).
+stalled_timeout_minutes = 120
+# Automatically blocklist stalled/errored torrents and grab the next-best release (up to 3 auto-retries per title).
+auto_retry_failed = true
 
 [monitoring]
 # Enable background TMDB metadata refresh and automatic Prowlarr search for newly aired monitored TV episodes.

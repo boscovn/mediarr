@@ -64,6 +64,16 @@ impl TorrentInfo {
                     | "checkingUP"
             )
     }
+
+    pub fn is_errored(&self) -> bool {
+        matches!(self.state.as_str(), "error" | "missingFiles")
+    }
+
+    pub fn is_stalled(&self) -> bool {
+        !self.is_completed()
+            && matches!(self.state.as_str(), "stalledDL" | "metaDL" | "forcedMetaDL")
+            && self.dlspeed <= 0
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

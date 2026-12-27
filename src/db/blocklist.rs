@@ -230,3 +230,60 @@ pub async fn blocklist_set_for_tv(
     let entries = list_for_tv(pool, tv_show_id, season_number, episode_number).await?;
     Ok(BlocklistSet::from_entries(&entries))
 }
+
+pub async fn count_auto_blocklisted_for_movie(
+    pool: &SqlitePool,
+    movie_id: i64,
+) -> anyhow::Result<i64> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM blocklisted_releases
+         WHERE movie_id = ? AND reason LIKE 'Auto-blocklisted:%'",
+    )
+    .bind(movie_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(count)
+}
+
+pub async fn count_auto_blocklisted_for_tv(
+    pool: &SqlitePool,
+    tv_show_id: i64,
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+) -> anyhow::Result<i64> {
+    let count: i64 = match (season_number, episode_number) {
+        (Some(s), Some(e)) => {
+            sqlx::query_scalar(
+                "SELECT COUNT(*) FROM blocklisted_releases
+                 WHERE tv_show_id = ? AND season_number = ? AND episode_number = ?
+                   AND reason LIKE 'Auto-blocklisted:%'",
+            )
+            .bind(tv_show_id)
+            .bind(s)
+            .bind(e)
+            .fetch_one(pool)
+            .await?
+        }
+        (Some(s), None) => {
+            sqlx::query_scalar(
+                "SELECT COUNT(*) FROM blocklisted_releases
+                 WHERE tv_show_id = ? AND season_number = ? AND episode_number IS NULL
+                   AND reason LIKE 'Auto-blocklisted:%'",
+            )
+            .bind(tv_show_id)
+            .bind(s)
+            .fetch_one(pool)
+            .await?
+        }
+        _ => {
+            sqlx::query_scalar(
+                "SELECT COUNT(*) FROM blocklisted_releases
+                 WHERE tv_show_id = ? AND reason LIKE 'Auto-blocklisted:%'",
+            )
+            .bind(tv_show_id)
+            .fetch_one(pool)
+            .await?
+        }
+    };
+    Ok(count)
+}

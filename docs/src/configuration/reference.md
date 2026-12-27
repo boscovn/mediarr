@@ -59,6 +59,8 @@ See [Audio Languages & Release Scoring](languages-and-scoring.md) for `[media.la
 | `session_lifetime_hours` | `336` | Session cookie and DB lifetime in hours (default: 14 days). |
 | `secure_cookies` | `false` | Set `true` behind HTTPS (switches session cookie to `__Host-mediarr_session` with `Secure`). |
 | `admin_emails` | `[]` | Emails automatically granted Admin role on registration or OIDC sign-in. |
+| `login_rate_limit_attempts` | `10` | Maximum failed `/login` or `/register` attempts per IP/account within the rate-limit window (`0` disables rate limiting). |
+| `login_rate_limit_window_seconds` | `300` | Sliding window duration in seconds for auth rate limiting. |
 
 See [Authentication](../guides/authentication.md) for `[auth.oidc]` options.
 
@@ -80,6 +82,9 @@ See [Authentication](../guides/authentication.md) for `[auth.oidc]` options.
 | `api_key` | `""` | Prowlarr API key. |
 | `timeout_seconds` | `30` | HTTP request timeout. |
 | `min_seeders` | `1` | Minimum seeders required for auto-grab. |
+| `min_size_mb` | _unset_ | Optional minimum release size in MiB (rejects undersized/fake torrents when size > 0). |
+| `max_size_mb` | _unset_ | Optional maximum movie / single-episode release size in MiB. |
+| `max_season_size_mb` | _unset_ | Optional maximum TV season-pack release size in MiB. |
 | `preferred_resolutions` | `["1080p", "2160p", "720p"]` | Resolution preference order. |
 | `indexer_ids` | `[]` | Optional allowlist of Prowlarr indexer IDs (empty = all enabled torrent indexers). |
 
@@ -94,6 +99,8 @@ See [Authentication](../guides/authentication.md) for `[auth.oidc]` options.
 | `category_tv` | `"mediarr-tv"` | Category assigned to TV downloads. |
 | `poll_interval_seconds` | `15` | Background poller interval (minimum 5s). |
 | `auto_import` | `true` | Automatically import completed torrents into your library. |
+| `stalled_timeout_minutes` | `0` (`120` in `config.example.toml`) | Minutes a torrent may stay in `stalledDL` / `metaDL` with `0 B/s` speed before failing (`0` disables stalled timeout). |
+| `auto_retry_failed` | `true` | Automatically blocklist stalled or errored (`error` / `missingFiles`) torrents and grab the next-best release (capped at 3 automatic retries per target). |
 
 ## `[notifications.ntfy]` & `[notifications.jellyfin]`
 

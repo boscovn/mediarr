@@ -4,13 +4,15 @@ use chrono::{Duration, Utc};
 use topcoat::Result;
 use topcoat::context::{Cx, context};
 use topcoat::metadata::Metadata;
-use topcoat::router::{href, page, query_params};
+use topcoat::router::error::{SeeOther, see_other};
+use topcoat::router::{href, page, query_params, route};
 use topcoat::view::{View, class, view};
 
-use crate::components::{app_shell, status_badge};
-use crate::db::media;
+use crate::components::{alert_box, app_shell, status_badge};
+use crate::db::{media, users};
 use crate::i18n::t;
 use crate::services::auth::require_user;
+use crate::services::flash::{FlashMessage, FlashText, set_flash, take_flash};
 use crate::state::AppState;
 
 #[query_params]
@@ -33,11 +35,27 @@ struct CalendarEntry {
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let state: &AppState = context(cx);
+    let flash = take_flash(cx);
 
     let q = query_params::<CalendarQuery>(cx).ok();
     let kind_filter = q
         .and_then(|q| q.kind.clone())
         .unwrap_or_else(|| "all".to_string());
+
+    let calendar_token = users::ensure_calendar_token(&state.db, user.id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
+    let ical_path = if kind_filter == "all" {
+        format!("/calendar.ics?token={calendar_token}")
+    } else {
+        format!("/calendar.ics?token={calendar_token}&kind={kind_filter}")
+    };
+    let base_url = state.config.server.base_url.trim().trim_end_matches('/');
+    let ical_full_url = if base_url.is_empty() {
+        ical_path.clone()
+    } else {
+        format!("{base_url}{ical_path}")
+    };
 
     let today = Utc::now().date_naive();
     let today_str = today.format("%Y-%m-%d").to_string();
@@ -125,6 +143,44 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         (t!(calendar_window_hint))
                     </span>
                 </div>
+
+                if let Some(ref fl) = flash {
+                    alert_box(kind: fl.kind.as_str(), message: &fl.message)
+                }
+
+                <section
+                    class="flex flex-col gap-3 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4 sm:flex-row sm:items-center sm:justify-between"
+                >
+                    <div class="min-w-0 flex-1 space-y-1">
+                        <div class="text-xs font-medium text-zinc-200">
+                            (t!(calendar_ical_heading))
+                        </div>
+                        <p class="text-xs text-zinc-400">(t!(calendar_ical_hint))</p>
+                        <input
+                            type="text"
+                            readonly=(true)
+                            value=(&ical_full_url)
+                            aria-label=(t!(calendar_ical_heading))
+                            class="mt-1.5 h-8 w-full rounded-md border border-zinc-800 bg-zinc-950 px-2.5 font-mono text-[11px] text-zinc-300 outline-none focus:border-zinc-600"
+                        >
+                    </div>
+                    <div class="flex shrink-0 flex-wrap items-center gap-2">
+                        <a
+                            href=(&ical_path)
+                            class="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
+                        >
+                            (t!(calendar_ical_download))
+                        </a>
+                        <form method="POST" action=(href!(rotate_token))>
+                            <button
+                                type="submit"
+                                class="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100"
+                            >
+                                (t!(calendar_ical_rotate))
+                            </button>
+                        </form>
+                    </div>
+                </section>
 
                 <div
                     class="inline-flex flex-wrap gap-1 rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-1"
@@ -245,4 +301,16 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             </div>
         )
     })
+}
+
+#[route(POST "./rotate-token")]
+pub async fn rotate_token(cx: &Cx) -> Result<SeeOther> {
+    let user = require_user(cx).await?;
+    let state: &AppState = context(cx);
+
+    users::rotate_calendar_token(&state.db, user.id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
+    set_flash(cx, FlashMessage::success(FlashText::CalendarTokenRotated));
+    Ok(see_other(href!(page).resolve(cx)))
 }

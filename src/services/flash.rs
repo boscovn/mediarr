@@ -140,6 +140,7 @@ pub enum FlashText {
         tv_grabbed: usize,
         movie_grabbed: usize,
     },
+    CalendarTokenRotated,
     Raw {
         message: String,
     },
@@ -323,6 +324,7 @@ impl FlashText {
             )
             .resolve(cx)
             .into_owned(),
+            Self::CalendarTokenRotated => t!(calendar_ical_rotated).resolve(cx).into_owned(),
             Self::Raw { message } => message.clone(),
         }
     }

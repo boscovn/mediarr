@@ -12,6 +12,7 @@ pub struct User {
     pub auto_approve_tv: bool,
     pub oidc_subject: Option<String>,
     pub ui_locale: Option<String>,
+    pub calendar_token: Option<String>,
     pub created_at: String,
 }
 
@@ -50,7 +51,7 @@ pub async fn count_users(pool: &SqlitePool) -> anyhow::Result<i64> {
 
 pub async fn list_users(pool: &SqlitePool) -> anyhow::Result<Vec<User>> {
     let users = sqlx::query_as::<_, User>(
-        "SELECT id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, created_at
+        "SELECT id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, calendar_token, created_at
          FROM users
          ORDER BY id ASC",
     )
@@ -61,7 +62,7 @@ pub async fn list_users(pool: &SqlitePool) -> anyhow::Result<Vec<User>> {
 
 pub async fn find_by_id(pool: &SqlitePool, id: i64) -> anyhow::Result<Option<User>> {
     let user = sqlx::query_as::<_, User>(
-        "SELECT id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, created_at
+        "SELECT id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, calendar_token, created_at
          FROM users
          WHERE id = ?",
     )
@@ -73,7 +74,7 @@ pub async fn find_by_id(pool: &SqlitePool, id: i64) -> anyhow::Result<Option<Use
 
 pub async fn find_by_login(pool: &SqlitePool, identifier: &str) -> anyhow::Result<Option<User>> {
     let user = sqlx::query_as::<_, User>(
-        "SELECT id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, created_at
+        "SELECT id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, calendar_token, created_at
          FROM users
          WHERE email = ? OR username = ?",
     )
@@ -86,7 +87,7 @@ pub async fn find_by_login(pool: &SqlitePool, identifier: &str) -> anyhow::Resul
 
 pub async fn find_by_email(pool: &SqlitePool, email: &str) -> anyhow::Result<Option<User>> {
     let user = sqlx::query_as::<_, User>(
-        "SELECT id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, created_at
+        "SELECT id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, calendar_token, created_at
          FROM users
          WHERE email = ?",
     )
@@ -98,7 +99,7 @@ pub async fn find_by_email(pool: &SqlitePool, email: &str) -> anyhow::Result<Opt
 
 pub async fn find_by_oidc_subject(pool: &SqlitePool, sub: &str) -> anyhow::Result<Option<User>> {
     let user = sqlx::query_as::<_, User>(
-        "SELECT id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, created_at
+        "SELECT id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, calendar_token, created_at
          FROM users
          WHERE oidc_subject = ?",
     )
@@ -120,7 +121,7 @@ pub async fn create_user(
     let user = sqlx::query_as::<_, User>(
         "INSERT INTO users (email, username, password_hash, role, auto_approve_movies, auto_approve_tv)
          VALUES (?, ?, ?, ?, ?, ?)
-         RETURNING id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, created_at",
+         RETURNING id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, calendar_token, created_at",
     )
     .bind(email.trim())
     .bind(username.trim())
@@ -147,7 +148,7 @@ pub async fn create_oidc_user(
     let user = sqlx::query_as::<_, User>(
         "INSERT INTO users (email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject)
          VALUES (?, ?, '!oidc', ?, ?, ?, ?)
-         RETURNING id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, created_at",
+         RETURNING id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, calendar_token, created_at",
     )
     .bind(email.trim())
     .bind(username.trim())
@@ -207,6 +208,56 @@ pub async fn update_ui_locale(
     Ok(())
 }
 
+fn generate_calendar_token() -> anyhow::Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|e| anyhow::anyhow!("failed to generate calendar feed token: {e}"))?;
+    Ok(hex::encode(bytes))
+}
+
+pub async fn ensure_calendar_token(pool: &SqlitePool, user_id: i64) -> anyhow::Result<String> {
+    let existing: Option<Option<String>> =
+        sqlx::query_scalar("SELECT calendar_token FROM users WHERE id = ?")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+    if let Some(Some(token)) = existing
+        && !token.trim().is_empty()
+    {
+        return Ok(token);
+    }
+    rotate_calendar_token(pool, user_id).await
+}
+
+pub async fn rotate_calendar_token(pool: &SqlitePool, user_id: i64) -> anyhow::Result<String> {
+    let token = generate_calendar_token()?;
+    sqlx::query("UPDATE users SET calendar_token = ? WHERE id = ?")
+        .bind(&token)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(token)
+}
+
+pub async fn find_by_calendar_token(
+    pool: &SqlitePool,
+    token: &str,
+) -> anyhow::Result<Option<User>> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let user = sqlx::query_as::<_, User>(
+        "SELECT id, email, username, password_hash, role, auto_approve_movies, auto_approve_tv, oidc_subject, ui_locale, calendar_token, created_at
+         FROM users
+         WHERE calendar_token = ?",
+    )
+    .bind(trimmed)
+    .fetch_optional(pool)
+    .await?;
+    Ok(user)
+}
+
 pub async fn delete_user(pool: &SqlitePool, user_id: i64) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM users WHERE id = ?")
         .bind(user_id)
@@ -240,7 +291,7 @@ pub async fn find_user_by_session(
     let now = Utc::now().to_rfc3339();
     let user = sqlx::query_as::<_, User>(
         "SELECT u.id, u.email, u.username, u.password_hash, u.role,
-                u.auto_approve_movies, u.auto_approve_tv, u.oidc_subject, u.ui_locale, u.created_at
+                u.auto_approve_movies, u.auto_approve_tv, u.oidc_subject, u.ui_locale, u.calendar_token, u.created_at
          FROM sessions s
          JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = ? AND s.expires_at > ?",
@@ -263,6 +314,15 @@ pub async fn delete_session(pool: &SqlitePool, token_hash_hex: &str) -> anyhow::
 pub async fn purge_expired_sessions(pool: &SqlitePool) -> anyhow::Result<u64> {
     let now = Utc::now().to_rfc3339();
     let result = sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+        .bind(now)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected())
+}
+
+pub async fn purge_expired_oidc_states(pool: &SqlitePool) -> anyhow::Result<u64> {
+    let now = Utc::now().to_rfc3339();
+    let result = sqlx::query("DELETE FROM oidc_states WHERE expires_at <= ?")
         .bind(now)
         .execute(pool)
         .await?;
