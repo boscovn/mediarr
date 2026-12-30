@@ -64,13 +64,24 @@ in
     };
 
     configFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
+      type = lib.types.nullOr (lib.types.either lib.types.path lib.types.str);
       default = null;
       example = "/run/secrets/mediarr/config.toml";
       description = ''
         Path to an externally managed `config.toml` (for example, rendered via
         `sops-nix` or `agenix` so API keys and passwords stay out of the Nix store).
         When set, `services.mediarr.settings` is ignored for config generation.
+      '';
+    };
+
+    readWritePaths = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "/srv/media" ];
+      description = ''
+        Additional directories Mediarr is allowed to write to under
+        `ProtectSystem = "strict"` (useful when using `configFile` via
+        `sops-nix` or `agenix`, where `settings.media.*` is not used).
       '';
     };
 
@@ -131,6 +142,10 @@ in
       listenPort
     ];
 
+    systemd.tmpfiles.rules = lib.mkIf (cfg.dataDir != "/var/lib/mediarr") [
+      "d '${cfg.dataDir}' 0750 ${cfg.user} ${cfg.group} -"
+    ];
+
     systemd.services.mediarr = {
       description = "Mediarr self-hosted media manager";
       after = [ "network-online.target" ];
@@ -151,8 +166,8 @@ in
         RuntimeDirectory = "mediarr";
         RuntimeDirectoryMode = "0750";
         UMask = "0027";
-        ExecStartPre = "${lib.getExe cfg.package} --check-config --config ${effectiveConfigFile}";
-        ExecStart = "${lib.getExe cfg.package} --config ${effectiveConfigFile}";
+        ExecStartPre = "${lib.getExe cfg.package} --check-config --config ${lib.escapeShellArg (toString effectiveConfigFile)}";
+        ExecStart = "${lib.getExe cfg.package} --config ${lib.escapeShellArg (toString effectiveConfigFile)}";
         Restart = "on-failure";
         RestartSec = "5s";
         TimeoutStopSec = "30s";
@@ -174,7 +189,7 @@ in
         RestrictNamespaces = true;
         LockPersonality = true;
         MemoryDenyWriteExecute = true;
-        ReadWritePaths = [ cfg.dataDir ] ++ mediaPaths;
+        ReadWritePaths = [ cfg.dataDir ] ++ map (p: "-${p}") (mediaPaths ++ cfg.readWritePaths);
       }
       // lib.optionalAttrs (cfg.environmentFile != null) {
         EnvironmentFile = cfg.environmentFile;

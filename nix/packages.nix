@@ -62,6 +62,8 @@
           mdbook build "${docsSrc}/docs" --dest-dir "$out"
         '';
 
+        nixos-module-test = import ./nixos-test.nix { inherit self pkgs; };
+
         default = config.packages.mediarr;
       };
     };

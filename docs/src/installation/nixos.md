@@ -60,6 +60,7 @@ Values placed in `services.mediarr.settings` are written to `/nix/store` (world-
 services.mediarr = {
   enable = true;
   configFile = config.sops.templates."mediarr.toml".path;
+  readWritePaths = [ "/srv/media" ];
 };
 ```
 
@@ -87,6 +88,27 @@ services.mediarr = {
 };
 ```
 
+### Proxying the Unix Domain Socket with Nginx
+
+When listening on `/run/mediarr/mediarr.sock` (`unix_socket_mode = "0660"`), add `nginx` to the `mediarr` group so it can connect through `/run/mediarr` (`0750`):
+
+```nix
+users.users.nginx.extraGroups = [ "mediarr" ];
+
+services.nginx.virtualHosts."mediarr.example.com" = {
+  forceSSL = true;
+  enableACME = true;
+  locations."/" = {
+    proxyPass = "http://unix:/run/mediarr/mediarr.sock";
+    extraConfig = ''
+      proxy_set_header Host $host;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-Proto $scheme;
+    '';
+  };
+};
+```
+
 ## Module Options
 
 | Option | Default | Description |
@@ -96,11 +118,12 @@ services.mediarr = {
 | `services.mediarr.user` / `group` | `"mediarr"` | Dedicated system user and group. |
 | `services.mediarr.dataDir` | `"/var/lib/mediarr"` | State directory for SQLite and local state. |
 | `services.mediarr.configFile` | `null` | External `config.toml` path (overrides `settings`). |
+| `services.mediarr.readWritePaths` | `[]` | Extra directories writable under `ProtectSystem = "strict"` (useful with `configFile`). |
 | `services.mediarr.settings` | `{}` | Declarative TOML settings generated into the store. |
 | `services.mediarr.environmentFile` | `null` | Optional systemd `EnvironmentFile`. |
 | `services.mediarr.openFirewall` | `false` | Open the configured TCP port in the firewall. |
 
-The systemd service automatically runs `mediarr --check-config` in `ExecStartPre`, creates `/var/lib/mediarr` (`StateDirectory`) and `/run/mediarr` (`RuntimeDirectory`), and grants `ReadWritePaths` to `dataDir` and configured media/download directories.
+The systemd service automatically runs `mediarr --check-config` in `ExecStartPre`, creates `dataDir` (via `StateDirectory` or `systemd-tmpfiles`) and `/run/mediarr` (`RuntimeDirectory`), and grants `ReadWritePaths` to `dataDir`, configured media/download directories, and `readWritePaths`.
 
 ## Flake Outputs
 
@@ -111,3 +134,4 @@ The systemd service automatically runs `mediarr --check-config` in `ExecStartPre
 | `packages.<system>.release-tarball` | Standalone `.tar.gz` release archive + `.sha256` checksum. |
 | `packages.<system>.docker-image` | Reproducible minimal OCI container image (`docker load < result`). |
 | `packages.<system>.docs` | Static mdBook documentation site. |
+| `packages.<system>.nixos-module-test` | End-to-end two-node NixOS VM integration test (TCP settings + UDS/`configFile`/Nginx). |
